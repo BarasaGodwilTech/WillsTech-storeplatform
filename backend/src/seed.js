@@ -95,7 +95,7 @@ async function seedAdmin() {
 
   const hash = await bcrypt.hash(password, 10);
   await pool.query(
-    `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'admin')`,
+    `INSERT INTO users (name, email, password_hash, role, email_verified) VALUES ($1, $2, $3, 'admin', true)`,
     [name, email, hash]
   );
   console.log(`[seed] ✅ Admin account created: ${email}`);

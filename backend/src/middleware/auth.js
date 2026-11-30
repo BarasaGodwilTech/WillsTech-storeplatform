@@ -1,4 +1,5 @@
 const { verifyToken } = require('../utils/jwt');
+const { getAccess } = require('../lib/userStatus');
 
 function getTokenFromRequest(req) {
   const header = req.headers.authorization;
@@ -7,45 +8,51 @@ function getTokenFromRequest(req) {
   return null;
 }
 
-// Attaches req.user if a valid token is present; never blocks the request.
-function optionalAuth(req, res, next) {
+const BLOCKED_MESSAGE = 'This account has been suspended. Please contact the store if you think this is a mistake.';
+
+// Checks the token, then the user's CURRENT state in the database (deleted, blocked, role changed).
+// Resolves to { user } on success, or { status, error } when the request must be refused.
+async function resolve(req) {
   const token = getTokenFromRequest(req);
-  if (token) {
-    try {
-      req.user = verifyToken(token);
-    } catch (e) {
-      // invalid/expired token — just treat as logged out
-    }
-  }
+  if (!token) return { status: 401, error: 'Not authenticated' };
+  let decoded;
+  try { decoded = verifyToken(token); } catch (e) { return { status: 401, error: 'Invalid or expired session' }; }
+  let access;
+  try { access = await getAccess(decoded.id); } catch (e) { return { status: 503, error: 'Could not verify your session. Please try again.' }; }
+  if (!access) return { status: 401, error: 'Invalid or expired session' };            // account was deleted
+  if (access.status === 'blocked') return { status: 401, error: BLOCKED_MESSAGE, blocked: true };
+  // role comes from the database, not from the (possibly old) token
+  return { user: { ...decoded, role: access.role } };
+}
+
+// Attaches req.user if a valid token is present; never blocks the request.
+async function optionalAuth(req, res, next) {
+  try {
+    const r = await resolve(req);
+    if (r.user) req.user = r.user;
+  } catch (e) { /* treat as logged out */ }
   next();
 }
 
-// Requires a valid token for any logged-in user (customer or admin).
-function requireAuth(req, res, next) {
-  const token = getTokenFromRequest(req);
-  if (!token) return res.status(401).json({ error: 'Not authenticated' });
+// Requires a valid token for any logged-in, non-blocked user (customer or admin).
+async function requireAuth(req, res, next) {
   try {
-    req.user = verifyToken(token);
+    const r = await resolve(req);
+    if (!r.user) return res.status(r.status).json({ error: r.error, blocked: !!r.blocked });
+    req.user = r.user;
     next();
-  } catch (e) {
-    return res.status(401).json({ error: 'Invalid or expired session' });
-  }
+  } catch (e) { next(e); }
 }
 
 // Requires a valid token AND role === 'admin'.
-function requireAdmin(req, res, next) {
-  const token = getTokenFromRequest(req);
-  if (!token) return res.status(401).json({ error: 'Not authenticated' });
+async function requireAdmin(req, res, next) {
   try {
-    const decoded = verifyToken(token);
-    if (decoded.role !== 'admin') {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    req.user = decoded;
+    const r = await resolve(req);
+    if (!r.user) return res.status(r.status).json({ error: r.error });
+    if (r.user.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
+    req.user = r.user;
     next();
-  } catch (e) {
-    return res.status(401).json({ error: 'Invalid or expired session' });
-  }
+  } catch (e) { next(e); }
 }
 
-module.exports = { optionalAuth, requireAuth, requireAdmin };
+module.exports = { optionalAuth, requireAuth, requireAdmin, BLOCKED_MESSAGE };

@@ -68,6 +68,13 @@
             <p>Fill in your details to get started</p>
           </div>
 
+          <!-- Google first: fastest, and Google confirms the email address is real. Stays hidden until the server has a GOOGLE_CLIENT_ID. -->
+          <div class="auth-google" hidden>
+            <div id="google-signin-register" class="auth-google-slot"></div>
+            <p class="auth-google-note">By continuing with Google you agree to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+            <div class="auth-divider">or create an account with your email</div>
+          </div>
+
           <form id="register-form" class="auth-form" novalidate>
             <!-- Error Message -->
             <div id="register-error" class="auth-error" role="alert" aria-live="polite"></div>
@@ -154,7 +161,7 @@
             <!-- Terms & Conditions -->
             <label class="form-checkbox">
               <input type="checkbox" id="register-terms" required>
-              <span>I agree to the <a href="#">Terms of Service</a> and <a href="#">Privacy Policy</a></span>
+              <span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></span>
             </label>
 
             <!-- Submit Button -->

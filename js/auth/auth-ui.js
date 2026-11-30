@@ -21,7 +21,6 @@ const AuthUI = {
     const emailInput = document.getElementById('login-email');
     const passwordInput = document.getElementById('login-password');
     const submitBtn = document.getElementById('login-submit-btn');
-    const googleBtn = document.getElementById('login-google-btn');
     const errorDiv = document.getElementById('login-error');
 
     loginForm.addEventListener('submit', async (e) => {
@@ -46,14 +45,7 @@ const AuthUI = {
       }
     });
 
-    if (googleBtn) {
-      // Google sign-in isn't wired up on the backend yet — hide the
-      // button and its "or continue with" divider rather than leaving a
-      // dead-end control. See AuthService.signInWithGoogle().
-      const divider = googleBtn.previousElementSibling;
-      if (divider && divider.classList.contains('auth-divider')) divider.style.display = 'none';
-      googleBtn.style.display = 'none';
-    }
+    this.initGoogleSignIn({ slotId: 'google-signin-login', errorDiv, text: 'signin_with' });
 
     this.initPasswordToggle('login-password', 'login-toggle-password');
   },
@@ -71,7 +63,6 @@ const AuthUI = {
     const confirmInput = document.getElementById('register-confirm');
     const termsCheckbox = document.getElementById('register-terms');
     const submitBtn = document.getElementById('register-submit-btn');
-    const googleBtn = document.getElementById('register-google-btn');
     const errorDiv = document.getElementById('register-error');
     const strengthMeter = document.getElementById('password-strength-meter');
     const strengthText = document.getElementById('password-strength-text');
@@ -110,14 +101,78 @@ const AuthUI = {
       }
     });
 
-    if (googleBtn) {
-      const divider = googleBtn.previousElementSibling;
-      if (divider && divider.classList.contains('auth-divider')) divider.style.display = 'none';
-      googleBtn.style.display = 'none';
-    }
+    this.initGoogleSignIn({ slotId: 'google-signin-register', errorDiv, text: 'signup_with' });
 
     this.initPasswordToggle('register-password', 'register-toggle-password');
     this.initPasswordToggle('register-confirm', 'register-toggle-confirm');
+  },
+
+  // ── GOOGLE SIGN-IN ────────────────────────────────────────
+  // Shows Google's official button when the server has a GOOGLE_CLIENT_ID. If it isn't set up (or Google's script can't
+  // load, e.g. offline), the Google section stays hidden and the email form below works exactly as before.
+  async initGoogleSignIn({ slotId, errorDiv, text }) {
+    const slot = document.getElementById(slotId);
+    if (!slot) return;
+    const wrap = slot.closest('.auth-google');
+    let cfg;
+    try { cfg = await AuthService.getConfig(); } catch (e) { cfg = {}; }
+    if (!cfg || !cfg.googleClientId) return;
+
+    try {
+      await this._loadGoogleScript();
+    } catch (e) {
+      console.warn('[Auth] Google sign-in script could not load:', e.message);
+      return;
+    }
+    const gis = window.google && window.google.accounts && window.google.accounts.id;
+    if (!gis) return;
+
+    gis.initialize({
+      client_id: cfg.googleClientId,
+      auto_select: false,
+      cancel_on_tap_outside: true,
+      use_fedcm_for_prompt: true,
+      callback: async (response) => {
+        this.hideError(errorDiv);
+        slot.classList.add('is-busy');
+        try {
+          await AuthService.signInWithGoogle(response.credential);
+          showNotification('Signed in with Google', 'success');
+          window.location.href = this.afterAuthUrl();
+        } catch (error) {
+          slot.classList.remove('is-busy');
+          this.showError(errorDiv, error.message);
+        }
+      },
+    });
+
+    if (wrap) wrap.hidden = false;      // show the section first so the button can measure its real width
+    const width = Math.max(220, Math.min(400, Math.round(slot.getBoundingClientRect().width || slot.parentElement.clientWidth || 320)));
+    gis.renderButton(slot, {
+      type: 'standard',
+      theme: 'outline',
+      size: 'large',
+      text,
+      shape: 'rectangular',
+      logo_alignment: 'left',
+      width,
+    });
+  },
+
+  _loadGoogleScript() {
+    if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve();
+    if (this._gisPromise) return this._gisPromise;
+    this._gisPromise = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = 'https://accounts.google.com/gsi/client';
+      el.async = true;
+      el.defer = true;
+      el.onload = () => resolve();
+      el.onerror = () => { this._gisPromise = null; reject(new Error('network')); };
+      document.head.appendChild(el);
+      setTimeout(() => reject(new Error('timeout')), 10000);
+    });
+    return this._gisPromise;
   },
 
   // ── ACCOUNT PAGE (FULL INTEGRATION) ───────────────────────
@@ -1045,6 +1100,16 @@ const AuthUI = {
   initSecurityForm() {
     const form = document.getElementById('security-form');
     if (!form) return;
+
+    // Accounts that only use Google have no password to change.
+    const me = AuthService.getCurrentUser();
+    if (me && me.provider === 'google') {
+      const note = document.createElement('p');
+      note.className = 'panel-subtitle';
+      note.textContent = 'You sign in with Google, so there is no password to manage here. Your Google account keeps you secure.';
+      form.replaceWith(note);
+      return;
+    }
 
     const currentInput = document.getElementById('current-password');
     const newInput = document.getElementById('new-password');

@@ -68,6 +68,12 @@
             <p>Enter your credentials to access your account</p>
           </div>
 
+          <!-- Google first: fastest, and Google confirms the email address is real. Stays hidden until the server has a GOOGLE_CLIENT_ID. -->
+          <div class="auth-google" hidden>
+            <div id="google-signin-login" class="auth-google-slot"></div>
+            <div class="auth-divider">or sign in with your email</div>
+          </div>
+
           <form id="login-form" class="auth-form" novalidate>
             <!-- Error Message -->
             <div id="login-error" class="auth-error" role="alert" aria-live="polite"></div>

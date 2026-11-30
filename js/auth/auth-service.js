@@ -20,6 +20,8 @@ function mapUser(apiUser) {
     displayName: apiUser.name,
     phoneNumber: apiUser.phone || null,
     photoURL: apiUser.photoUrl || null,
+    emailVerified: !!apiUser.emailVerified,
+    provider: apiUser.provider || 'password',   // 'google' | 'password' | 'both'
   };
 }
 
@@ -102,14 +104,35 @@ const AuthService = {
   },
 
   /**
-   * Google sign-in isn't wired up on this backend yet (it would need a
-   * Google OAuth client + server-side ID token verification). Fails
-   * clearly rather than pretending to work — auth-ui.js hides the Google
-   * buttons on load, so this only matters if something calls it directly.
-   * @returns {Promise<Object>}
+   * Which sign-in methods the server has switched on. Cached for the page's lifetime.
+   * @returns {Promise<{googleClientId: string|null}>}
    */
-  async signInWithGoogle() {
-    throw new Error('Sign-in with Google isn\'t available yet — please use your email and password.');
+  async getConfig() {
+    if (!this._configPromise) {
+      this._configPromise = apiCall('/auth/config').catch(() => ({ googleClientId: null }));
+    }
+    return this._configPromise;
+  },
+
+  /**
+   * Finish a Google sign-in. `credential` is the ID token Google's button hands to the page; the server verifies it
+   * with Google (signature, expiry, audience, verified email) before creating or finding the account.
+   * @param {string} credential - Google ID token
+   * @returns {Promise<Object>} User object
+   */
+  async signInWithGoogle(credential) {
+    try {
+      const data = await apiCall('/auth/google', {
+        method: 'POST',
+        body: JSON.stringify({ credential }),
+      });
+      localStorage.setItem(TOKEN_KEY, data.token);
+      const user = mapUser(data.user);
+      this._notify(user);
+      return user;
+    } catch (error) {
+      throw this._handleError(error);
+    }
   },
 
   /**

@@ -219,6 +219,23 @@ ALTER TABLE orders ALTER COLUMN payment_method SET DEFAULT 'cod';
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS landmark TEXT;
+
+-- ── v3: Google sign-in + user management ────────────────────────────────
+-- Google-only accounts have no password, so the hash must be optional.
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id       TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider   TEXT NOT NULL DEFAULT 'password';   -- 'password' | 'google'
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified  BOOLEAN NOT NULL DEFAULT false;     -- true for Google accounts, or when an admin approves the email
+ALTER TABLE users ADD COLUMN IF NOT EXISTS status          TEXT NOT NULL DEFAULT 'active';     -- 'active' | 'blocked'
+ALTER TABLE users ADD COLUMN IF NOT EXISTS status_reason   TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at   TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_ip       TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id) WHERE google_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC);
+-- The store owner's own account is trusted.
+UPDATE users SET email_verified = true WHERE role = 'admin' AND email_verified = false;
 `;
 
 // One-time data steps; each is recorded in site_settings so it never runs twice.

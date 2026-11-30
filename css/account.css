@@ -269,6 +269,24 @@
   height: 20px;
 }
 
+/* Google sign-in block: sits above the email form (Google is the preferred route). Hidden until the server has a client ID. */
+.auth-google { display: block; margin-bottom: var(--space-md); }
+.auth-google[hidden] { display: none; }
+.auth-google-slot {
+  display: flex;
+  justify-content: center;
+  min-height: 44px;
+  transition: opacity 0.2s ease;
+}
+.auth-google-slot.is-busy { opacity: 0.5; pointer-events: none; }
+.auth-google-note {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+.auth-google-note a { color: inherit; text-decoration: underline; }
+
 /* ============================================================
    DIVIDER
    ============================================================ */

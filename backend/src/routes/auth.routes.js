@@ -1,9 +1,11 @@
 const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const { OAuth2Client } = require('google-auth-library');
 const { pool } = require('../db');
 const { signToken } = require('../utils/jwt');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, BLOCKED_MESSAGE } = require('../middleware/auth');
+const { checkEmail, normalizeEmail } = require('../lib/emailCheck');
 
 const router = express.Router();
 
@@ -15,29 +17,123 @@ function publicUser(row) {
     phone: row.phone,
     role: row.role,
     photoUrl: row.photo_url || null,
+    emailVerified: !!row.email_verified,
+    // 'google' = Google only, 'password' = email + password only, 'both' = linked
+    provider: row.google_id ? (row.password_hash ? 'both' : 'google') : 'password',
   };
 }
 
+// ── Google sign-in ──────────────────────────────────────
+// The browser gets a Google "ID token" from Google's button and sends it here. We never trust the browser's word
+// for who the person is: the token's signature, expiry, audience (our Client ID) and issuer are all verified by
+// Google's library, and Google must say the email address is verified.
+// Only the Client ID (public by design) is needed — there is no client secret in this flow.
+const googleClientId = () => (process.env.GOOGLE_CLIENT_ID || '').trim();
+let googleClient = null;
+const gClient = () => googleClient || (googleClient = new OAuth2Client());
+
+// The storefront asks which sign-in methods are switched on, so the Client ID never has to be hard-coded in a page.
+router.get('/config', (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ googleClientId: googleClientId() || null });
+});
+
+router.post('/google', async (req, res) => {
+  try {
+    const clientId = googleClientId();
+    if (!clientId) return res.status(503).json({ error: 'Sign-in with Google is not switched on yet. Please use your email and password.' });
+
+    const credential = req.body && req.body.credential;
+    if (typeof credential !== 'string' || credential.length < 20 || credential.length > 8192) {
+      return res.status(400).json({ error: 'Missing Google sign-in details. Please try again.' });
+    }
+
+    let payload;
+    try {
+      const ticket = await gClient().verifyIdToken({ idToken: credential, audience: clientId });
+      payload = ticket.getPayload();
+    } catch (e) {
+      console.warn('[auth] google token rejected:', e.message);
+      return res.status(401).json({ error: 'Google could not confirm your sign-in. Please try again.' });
+    }
+    if (!payload || !payload.sub || !payload.email) return res.status(401).json({ error: 'Google did not share an email address. Please try again.' });
+    if (payload.email_verified !== true) return res.status(401).json({ error: 'Your Google email address is not verified.' });
+
+    const email = normalizeEmail(payload.email);
+    const googleId = String(payload.sub);
+    const picture = payload.picture ? String(payload.picture).slice(0, 500) : null;
+    const name = String(payload.name || email.split('@')[0]).trim().slice(0, 120) || 'Customer';
+
+    let { rows } = await pool.query('SELECT * FROM users WHERE google_id = $1', [googleId]);
+    let user = rows[0];
+
+    if (!user) {
+      ({ rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email]));
+      const existing = rows[0];
+      if (existing) {
+        // The store owner signs in from /admin/login only: a Google account must never be a way into the admin panel.
+        if (existing.role === 'admin') return res.status(403).json({ error: 'This email belongs to the store owner. Please sign in from the admin page.' });
+        // Same person, now proven by Google. If the old email+password account was never verified, drop its
+        // password: whoever typed it when signing up may not own this inbox (pre-registration takeover).
+        const clearPassword = !existing.email_verified;
+        ({ rows } = await pool.query(
+          `UPDATE users SET google_id = $1, email_verified = true,
+                  password_hash = CASE WHEN $2 THEN NULL ELSE password_hash END,
+                  photo_url = COALESCE(photo_url, $3), updated_at = now()
+            WHERE id = $4 RETURNING *`, [googleId, clearPassword, picture, existing.id]));
+        user = rows[0];
+      } else {
+        try {
+          ({ rows } = await pool.query(
+            `INSERT INTO users (name, email, password_hash, role, google_id, auth_provider, email_verified, photo_url, signup_ip)
+             VALUES ($1, $2, NULL, 'customer', $3, 'google', true, $4, $5) RETURNING *`,
+            [name, email, googleId, picture, req.ip || null]));
+          user = rows[0];
+        } catch (e) {
+          if (e && e.code === '23505') {      // two sign-ins raced: use the account the other one just made
+            ({ rows } = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2 LIMIT 1', [googleId, email]));
+            user = rows[0];
+          } else throw e;
+        }
+      }
+    }
+    if (!user) return res.status(500).json({ error: 'Could not sign you in' });
+    if (user.role === 'admin') return res.status(403).json({ error: 'This email belongs to the store owner. Please sign in from the admin page.' });
+    if (user.status === 'blocked') return res.status(403).json({ error: BLOCKED_MESSAGE });
+
+    ({ rows } = await pool.query('UPDATE users SET last_login_at = now() WHERE id = $1 RETURNING *', [user.id]));
+    user = rows[0];
+    const token = signToken({ id: user.id, role: user.role, email: user.email });
+    res.json({ token, user: publicUser(user) });
+  } catch (err) {
+    console.error('[auth] google sign-in error:', err.message);
+    res.status(500).json({ error: 'Could not sign you in with Google' });
+  }
+});
+
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, phone } = req.body || {};
-    if (!name || !email || !password) {
+    const { name, password, phone } = req.body || {};
+    if (!name || !req.body.email || !password) {
       return res.status(400).json({ error: 'name, email and password are required' });
     }
+    if (String(name).trim().length < 2) return res.status(400).json({ error: 'Name must be at least 2 characters' });
     if (String(password).length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
+    const chk = checkEmail(req.body.email);
+    if (!chk.ok) return res.status(400).json({ error: chk.error });
+    const email = chk.email;
 
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
+    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
     if (existing.rows.length) {
       return res.status(409).json({ error: 'An account with this email already exists' });
     }
 
     const hash = await bcrypt.hash(password, 10);
     const { rows } = await pool.query(
-      `INSERT INTO users (name, email, phone, password_hash, role)
-       VALUES ($1, $2, $3, $4, 'customer') RETURNING *`,
-      [name, email.toLowerCase(), phone || null, hash]
+      `INSERT INTO users (name, email, phone, password_hash, role, auth_provider, email_verified, signup_ip, last_login_at)
+       VALUES ($1, $2, $3, $4, 'customer', 'password', false, $5, now()) RETURNING *`,
+      [String(name).trim().slice(0, 120), email, phone || null, hash, req.ip || null]
     );
 
     const user = rows[0];
@@ -57,13 +153,18 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'email and password are required' });
     }
 
-    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [normalizeEmail(email)]);
     const user = rows[0];
     if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+    if (!user.password_hash) {
+      return res.status(401).json({ error: 'This account uses Google to sign in. Please tap “Continue with Google”.' });
+    }
 
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ error: 'Invalid email or password' });
+    if (user.status === 'blocked') return res.status(403).json({ error: BLOCKED_MESSAGE });
 
+    pool.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]).catch(() => {});
     const token = signToken({ id: user.id, role: user.role, email: user.email });
     res.json({ token, user: publicUser(user) });
   } catch (err) {
@@ -119,6 +220,7 @@ router.put('/me/password', requireAuth, async (req, res) => {
     const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
 
+    if (!rows[0].password_hash) return res.status(400).json({ error: 'Your account signs in with Google, so there is no password to change.' });
     const ok = await bcrypt.compare(currentPassword, rows[0].password_hash);
     if (!ok) return res.status(401).json({ error: 'Current password is incorrect' });
 
@@ -171,7 +273,7 @@ router.post('/forgot-password', async (req, res) => {
     const { email } = req.body || {};
     if (!email) return res.status(400).json({ error: 'email is required' });
 
-    const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
+    const { rows } = await pool.query(`SELECT id FROM users WHERE email = $1 AND status <> 'blocked'`, [normalizeEmail(email)]);
     const genericResponse = { ok: true, message: 'If an account exists for that email, a reset link has been sent.' };
 
     if (!rows.length) return res.json(genericResponse);

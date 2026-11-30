@@ -65,6 +65,13 @@ There is **no card/online payment**. A customer places an order (no account need
 | Colours / fonts | tokens at the top of `css/store.css` |
 | Legal pages | `pages/privacy.html`, `terms.html`, `returns.html`: sensible defaults written from your site's promises (30-day returns, WhatsApp support). **Have them reviewed before launch.** |
 
+## 3b. Sign in with Google and user accounts
+
+- **Continue with Google** on the login and register pages (Google is shown first, email + password below). Setup takes about 5 minutes: see `GOOGLE_SIGNIN_SETUP.md`. Until `GOOGLE_CLIENT_ID` is set the button stays hidden.
+- **Admin → User accounts** lists everyone who signed up, how they sign in (Google or email), and whether their email is verified. Google accounts are verified automatically. Email + password accounts show **Not verified** until you **Approve** them, because no verification email is sent yet. You can **Block** (signs them out at once and stops any new sign-in), **Unblock**, **Delete**, or do any of these for many people at once. Filters include *Needs review*, *Suspicious* (throw-away email services, or many unverified sign-ups from one connection) and *Blocked*. Past orders are always kept.
+- Sign-ups with obviously fake addresses (bad format, or temporary-inbox services like mailinator) are refused. The list lives in `backend/src/lib/emailCheck.js`: add domains to it whenever you spot a new one.
+- When email verification is added later, set `email_verified = true` once a person confirms their link, and the same pages keep working.
+
 ## 4. Project layout
 ```
 start.bat / start.sh        one-click start
