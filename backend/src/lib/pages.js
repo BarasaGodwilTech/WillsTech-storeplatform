@@ -17,6 +17,7 @@ const PAGES = {
   '/cookies': 'pages/cookies.html', '/cart': 'pages/cart.html', '/checkout': 'pages/checkout.html', '/order-confirmation': 'pages/order-confirmation.html',
   '/track-order': 'pages/track-order.html', '/wishlist': 'pages/wishlist.html', '/login': 'pages/login.html', '/register': 'pages/register.html',
   '/reset-password': 'pages/reset-password.html', '/account': 'pages/account.html',
+  '/home': 'pages/home.html',   // public landing page for Google's app-verification review; the store itself stays at /
 };
 // pages that should not show up in search results or link previews
 const PRIVATE = new Set(['/cart', '/checkout', '/order-confirmation', '/wishlist', '/login', '/register', '/reset-password', '/account', '/track-order']);
