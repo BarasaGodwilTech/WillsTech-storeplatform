@@ -58,6 +58,21 @@ const AuthUI = {
 
     this.redirectIfAuthenticated();
 
+    // If the server can't send confirmation codes yet, email sign-up is switched off: show Google only.
+    AuthService.getConfig().then((cfg) => {
+      if (!cfg || cfg.emailSignup !== false) return;
+      registerForm.style.display = 'none';
+      const divider = document.querySelector('.auth-google .auth-divider');
+      if (divider) divider.style.display = 'none';
+      const note = document.createElement('p');
+      note.className = 'auth-error';
+      note.style.cssText = 'display:block;text-align:center';
+      note.textContent = cfg.googleClientId
+        ? 'Sign-up with email is not available right now. Please continue with Google.'
+        : 'Sign-up is not available right now. Please try again later or contact the store.';
+      registerForm.parentElement.insertBefore(note, registerForm);
+    }).catch(() => {});
+
     const nameInput = document.getElementById('register-name');
     const emailInput = document.getElementById('register-email');
     const passwordInput = document.getElementById('register-password');

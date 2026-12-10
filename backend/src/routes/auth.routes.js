@@ -7,6 +7,7 @@ const { signToken } = require('../utils/jwt');
 const { requireAuth, BLOCKED_MESSAGE } = require('../middleware/auth');
 const { checkEmail, normalizeEmail } = require('../lib/emailCheck');
 const { issueCode, codeMatches, MAX_ATTEMPTS } = require('../lib/emailVerify');
+const mailer = require('../lib/mailer');
 
 const router = express.Router();
 
@@ -34,8 +35,12 @@ let googleClient = null;
 const gClient = () => googleClient || (googleClient = new OAuth2Client());
 
 // The storefront asks which sign-in methods are switched on, so the Client ID never has to be hard-coded in a page.
+// Email sign-up needs a way to send the confirmation code. Until SMTP is set up on the server, email sign-up is
+// switched off and people use Google instead (Google already confirms the address).
+const emailSignupOn = () => mailer.isConfigured() || process.env.NODE_ENV === 'development';
+const USE_GOOGLE_MSG = 'Sign-up with email is not available yet. Please tap “Continue with Google” instead.';
 router.get('/config', (req, res) => {
-  res.set('Cache-Control', 'no-store').json({ googleClientId: googleClientId() || null });
+  res.set('Cache-Control', 'no-store').json({ googleClientId: googleClientId() || null, emailSignup: emailSignupOn() });
 });
 
 router.post('/google', async (req, res) => {
@@ -113,6 +118,7 @@ router.post('/google', async (req, res) => {
 
 router.post('/register', async (req, res) => {
   try {
+    if (!emailSignupOn()) return res.status(503).json({ error: USE_GOOGLE_MSG, useGoogle: true });
     const { name, password, phone } = req.body || {};
     if (!name || !req.body.email || !password) {
       return res.status(400).json({ error: 'name, email and password are required' });
@@ -233,6 +239,9 @@ router.post('/login', async (req, res) => {
 
     // Correct password, but the email was never confirmed: send a fresh code and ask for it instead of signing in.
     if (!user.email_verified && user.role !== 'admin') {
+      if (!emailSignupOn()) {
+        return res.status(403).json({ error: 'Your email has not been confirmed yet, and we cannot send codes right now. Please tap “Continue with Google” and choose the Google account with this email address.', useGoogle: true });
+      }
       const issued = await issueCode(user);
       const out = { needsVerification: true, email: user.email, sent: !!issued.sent || !!issued.cooldown,
         error: 'Please confirm your email address to sign in.' };
