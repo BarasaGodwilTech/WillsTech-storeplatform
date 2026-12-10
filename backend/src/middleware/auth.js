@@ -21,6 +21,10 @@ async function resolve(req) {
   try { access = await getAccess(decoded.id); } catch (e) { return { status: 503, error: 'Could not verify your session. Please try again.' }; }
   if (!access) return { status: 401, error: 'Invalid or expired session' };            // account was deleted
   if (access.status === 'blocked') return { status: 401, error: BLOCKED_MESSAGE, blocked: true };
+  // Nobody gets in until their email address is confirmed (admins and Google accounts are already verified).
+  if (!access.email_verified && access.role !== 'admin') {
+    return { status: 403, error: 'Please confirm your email address to continue.', needsVerification: true };
+  }
   // role comes from the database, not from the (possibly old) token
   return { user: { ...decoded, role: access.role } };
 }
@@ -38,7 +42,7 @@ async function optionalAuth(req, res, next) {
 async function requireAuth(req, res, next) {
   try {
     const r = await resolve(req);
-    if (!r.user) return res.status(r.status).json({ error: r.error, blocked: !!r.blocked });
+    if (!r.user) return res.status(r.status).json({ error: r.error, blocked: !!r.blocked, needsVerification: !!r.needsVerification });
     req.user = r.user;
     next();
   } catch (e) { next(e); }

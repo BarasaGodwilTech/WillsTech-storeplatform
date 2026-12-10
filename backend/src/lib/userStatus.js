@@ -10,7 +10,7 @@ const cache = new Map();   // userId -> { at, row }
 async function getAccess(userId) {
   const hit = cache.get(userId);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.row;
-  const { rows } = await pool.query('SELECT id, role, status, status_reason FROM users WHERE id = $1', [userId]);
+  const { rows } = await pool.query('SELECT id, role, status, status_reason, email_verified FROM users WHERE id = $1', [userId]);
   const row = rows[0] || null;
   cache.set(userId, { at: Date.now(), row });
   if (cache.size > 5000) cache.clear();

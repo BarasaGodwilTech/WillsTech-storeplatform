@@ -92,6 +92,8 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: 'Too
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/google', authLimiter);
+app.use('/api/auth/verify-email', rateLimit({ windowMs: 15 * 60 * 1000, max: 40, message: 'Too many attempts. Please try again in a few minutes.' }));
+app.use('/api/auth/resend-verification', rateLimit({ windowMs: 15 * 60 * 1000, max: 12, message: 'Too many requests. Please try again in a few minutes.' }));
 app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/admin/login', authLimiter);

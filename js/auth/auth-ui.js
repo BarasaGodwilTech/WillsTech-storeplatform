@@ -39,7 +39,8 @@ const AuthUI = {
         showNotification('Successfully logged in!', 'success');
         window.location.href = this.afterAuthUrl();
       } catch (error) {
-        this.showError(errorDiv, error.message);
+        if (error.needsVerification) this.showVerifyStep({ form: loginForm, email: error.email || email, errorDiv });
+        else this.showError(errorDiv, error.message);
       } finally {
         this.hideLoading(submitBtn, 'Sign In');
       }
@@ -91,7 +92,11 @@ const AuthUI = {
       this.hideError(errorDiv);
 
       try {
-        await AuthService.signUp(email, password, displayName);
+        const result = await AuthService.signUp(email, password, displayName);
+        if (result && result.needsVerification) {
+          this.showVerifyStep({ form: registerForm, email: result.email, errorDiv, sent: result.sent, sendError: result.error });
+          return;
+        }
         showNotification('Account created!', 'success');
         window.location.href = this.afterAuthUrl();
       } catch (error) {
@@ -105,6 +110,106 @@ const AuthUI = {
 
     this.initPasswordToggle('register-password', 'register-toggle-password');
     this.initPasswordToggle('register-confirm', 'register-toggle-confirm');
+  },
+
+  // ── EMAIL CONFIRMATION CODE ───────────────────────────────
+  // Shown in place of the form: a new (or never-confirmed) account cannot get in until it types the 6-digit code
+  // we emailed. Works on both the sign-up and sign-in pages.
+  showVerifyStep({ form, email, errorDiv, sent = true, sendError = '' }) {
+    this.hideError(errorDiv);
+    const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const panel = form.parentElement;
+    const google = panel.querySelector('.auth-google');
+    const links = panel.querySelector('.auth-links');
+    form.style.display = 'none';
+    if (google) google.style.display = 'none';
+    if (links) links.style.display = 'none';
+    const heading = panel.querySelector('.auth-form-header');
+    const oldHeading = heading ? heading.innerHTML : '';
+    if (heading) heading.innerHTML = '<h1>Check your email</h1><p>Confirm your email address to continue</p>';
+
+    panel.querySelector('.verify-step')?.remove();
+    const box = document.createElement('div');
+    box.className = 'verify-step';
+    box.innerHTML = `
+      <div id="verify-error" class="auth-error" role="alert" aria-live="polite"></div>
+      <p class="verify-intro">We sent a 6-digit code to <strong>${esc(email)}</strong>. Enter it below to finish. It expires in 15 minutes. Check your spam folder if you can't see it.</p>
+      <form id="verify-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="verify-code" class="form-label">Confirmation code</label>
+          <div class="form-input-wrap">
+            <input type="text" id="verify-code" class="form-input" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+                   autocomplete="one-time-code" placeholder="123456" aria-label="6-digit confirmation code"
+                   style="letter-spacing:.5em;font-size:1.4rem;text-align:center;font-weight:700">
+          </div>
+        </div>
+        <button type="submit" id="verify-submit-btn" class="auth-btn auth-btn-primary">Confirm email</button>
+      </form>
+      <div class="auth-links" style="margin-top:var(--space-md,16px)">
+        <button type="button" id="verify-resend" class="auth-forgot-link" style="background:none;border:0;cursor:pointer;padding:0">Send a new code</button>
+        &nbsp;·&nbsp; <button type="button" id="verify-back" class="auth-forgot-link" style="background:none;border:0;cursor:pointer;padding:0">Use a different email</button>
+      </div>`;
+    panel.appendChild(box);
+
+    const vErr = box.querySelector('#verify-error');
+    const codeInput = box.querySelector('#verify-code');
+    const submitBtn = box.querySelector('#verify-submit-btn');
+    const resendBtn = box.querySelector('#verify-resend');
+    codeInput.focus();
+    if (!sent) this.showError(vErr, (sendError || 'We could not send the code.') + ' Tap “Send a new code” to try again.');
+
+    // 60-second cooldown on the resend button
+    let timer = null;
+    const cooldown = (secs) => {
+      clearInterval(timer);
+      let left = secs;
+      resendBtn.disabled = true;
+      const tick = () => { resendBtn.textContent = left > 0 ? `Send a new code (${left}s)` : 'Send a new code'; if (left <= 0) { resendBtn.disabled = false; clearInterval(timer); } left -= 1; };
+      tick(); timer = setInterval(tick, 1000);
+    };
+    if (sent) cooldown(60);
+
+    codeInput.addEventListener('input', () => { codeInput.value = codeInput.value.replace(/\D/g, '').slice(0, 6); });
+
+    box.querySelector('#verify-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = codeInput.value.trim();
+      if (code.length !== 6) { this.showError(vErr, 'Enter the 6-digit code from your email.'); return; }
+      this.showLoading(submitBtn, 'Confirming...');
+      this.hideError(vErr);
+      try {
+        await AuthService.verifyEmail(email, code);
+        showNotification('Email confirmed. Welcome!', 'success');
+        window.location.href = this.afterAuthUrl();
+      } catch (error) {
+        this.showError(vErr, error.message);
+        this.hideLoading(submitBtn, 'Confirm email');
+        if (error.expired) { codeInput.value = ''; }
+      }
+    });
+
+    resendBtn.addEventListener('click', async () => {
+      this.hideError(vErr);
+      resendBtn.disabled = true;
+      try {
+        const r = await AuthService.resendVerification(email);
+        cooldown(r && r.retryAfter ? r.retryAfter : 60);
+        showNotification('If that email is waiting to be confirmed, a new code is on its way.', 'success');
+      } catch (error) {
+        this.showError(vErr, error.message);
+        resendBtn.disabled = false;
+      }
+    });
+
+    box.querySelector('#verify-back').addEventListener('click', () => {
+      clearInterval(timer);
+      box.remove();
+      form.style.display = '';
+      if (google) google.style.display = '';
+      if (links) links.style.display = '';
+      if (heading) heading.innerHTML = oldHeading;
+      this.hideError(errorDiv);
+    });
   },
 
   // ── GOOGLE SIGN-IN ────────────────────────────────────────

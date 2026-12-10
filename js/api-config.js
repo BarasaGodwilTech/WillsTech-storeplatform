@@ -25,7 +25,7 @@ window.apiFetch = async function apiFetch(path, options = {}) {
 
   if (!res.ok) {
     const message = (data && data.error) || `Request failed (${res.status})`;
-    const err = new Error(message); err.status = res.status; throw err;
+    const err = new Error(message); err.status = res.status; err.data = data; throw err;
   }
   return data;
 };

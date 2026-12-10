@@ -6,6 +6,7 @@ const { pool } = require('../db');
 const { signToken } = require('../utils/jwt');
 const { requireAuth, BLOCKED_MESSAGE } = require('../middleware/auth');
 const { checkEmail, normalizeEmail } = require('../lib/emailCheck');
+const { issueCode, codeMatches, MAX_ATTEMPTS } = require('../lib/emailVerify');
 
 const router = express.Router();
 
@@ -136,13 +137,79 @@ router.post('/register', async (req, res) => {
       [String(name).trim().slice(0, 120), email, phone || null, hash, req.ip || null]
     );
 
+    // No sign-in token yet: the account only opens once the emailed 6-digit code is entered (POST /verify-email).
     const user = rows[0];
-    const token = signToken({ id: user.id, role: user.role, email: user.email });
-    res.status(201).json({ token, user: publicUser(user) });
+    const issued = await issueCode(user, { respectCooldown: false });
+    const out = { needsVerification: true, email: user.email, sent: !!issued.sent };
+    if (issued.error) out.error = issued.error;
+    if (issued.devCode && isLocalDevRequest(req)) out.devCode = issued.devCode;
+    res.status(201).json(out);
   } catch (err) {
     if (err && err.code === '23505') return res.status(409).json({ error: 'An account with this email already exists' });
     console.error('[auth] register error:', err.message);
     res.status(500).json({ error: 'Could not create account' });
+  }
+});
+
+// POST /api/auth/verify-email — finish sign-up with the 6-digit code from the email. This is the only way a
+// password account gets a sign-in token for the first time.
+router.post('/verify-email', async (req, res) => {
+  try {
+    const email = normalizeEmail((req.body || {}).email || '');
+    const code = String((req.body || {}).code || '').replace(/\D/g, '');
+    if (!email || code.length !== 6) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
+
+    const found = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const user = found.rows[0];
+    if (!user) return res.status(400).json({ error: 'That code is not correct.' });
+    if (user.status === 'blocked') return res.status(403).json({ error: BLOCKED_MESSAGE });
+    if (user.email_verified) return res.status(400).json({ error: 'This email is already confirmed. Please sign in.' });
+    if (!user.email_code_hash || !user.email_code_expires || new Date(user.email_code_expires) < new Date()) {
+      return res.status(400).json({ error: 'That code has expired. Tap “Send a new code”.', expired: true });
+    }
+
+    // Count the try first (atomically) so parallel guesses can't beat the limit.
+    const tried = await pool.query(
+      'UPDATE users SET email_code_attempts = email_code_attempts + 1 WHERE id = $1 AND email_code_attempts < $2 RETURNING email_code_attempts',
+      [user.id, MAX_ATTEMPTS]);
+    if (!tried.rows.length) return res.status(429).json({ error: 'Too many wrong tries. Tap “Send a new code”.', expired: true });
+
+    if (!codeMatches(user.id, code, user.email_code_hash)) {
+      const left = MAX_ATTEMPTS - tried.rows[0].email_code_attempts;
+      return res.status(400).json({ error: left > 0 ? `That code is not correct. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Tap “Send a new code”.', expired: left <= 0 });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE users SET email_verified = true, email_code_hash = NULL, email_code_expires = NULL, email_code_attempts = 0,
+              last_login_at = now(), updated_at = now() WHERE id = $1 RETURNING *`, [user.id]);
+    const verified = rows[0];
+    require('../lib/userStatus').forget(verified.id);
+    const token = signToken({ id: verified.id, role: verified.role, email: verified.email });
+    res.json({ token, user: publicUser(verified) });
+  } catch (err) {
+    console.error('[auth] verify-email error:', err.message);
+    res.status(500).json({ error: 'Could not confirm your email' });
+  }
+});
+
+// POST /api/auth/resend-verification — send a new code (once a minute). Always answers the same way, so it can't
+// be used to find out which emails have accounts.
+router.post('/resend-verification', async (req, res) => {
+  try {
+    const email = normalizeEmail((req.body || {}).email || '');
+    if (!email) return res.status(400).json({ error: 'email is required' });
+    const generic = { ok: true, message: 'If that email is waiting to be confirmed, a new code has been sent.' };
+    const { rows } = await pool.query(`SELECT * FROM users WHERE email = $1 AND email_verified = false AND status <> 'blocked'`, [email]);
+    if (!rows.length) return res.json(generic);
+    const issued = await issueCode(rows[0]);
+    if (issued.error) return res.status(503).json({ error: issued.error + ' Please try again in a moment.' });
+    const out = { ...generic };
+    if (issued.cooldown) out.retryAfter = issued.cooldown;
+    if (issued.devCode && isLocalDevRequest(req)) out.devCode = issued.devCode;
+    res.json(out);
+  } catch (err) {
+    console.error('[auth] resend-verification error:', err.message);
+    res.status(500).json({ error: 'Could not send a new code' });
   }
 });
 
@@ -163,6 +230,15 @@ router.post('/login', async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ error: 'Invalid email or password' });
     if (user.status === 'blocked') return res.status(403).json({ error: BLOCKED_MESSAGE });
+
+    // Correct password, but the email was never confirmed: send a fresh code and ask for it instead of signing in.
+    if (!user.email_verified && user.role !== 'admin') {
+      const issued = await issueCode(user);
+      const out = { needsVerification: true, email: user.email, sent: !!issued.sent || !!issued.cooldown,
+        error: 'Please confirm your email address to sign in.' };
+      if (issued.devCode && isLocalDevRequest(req)) out.devCode = issued.devCode;
+      return res.status(403).json(out);
+    }
 
     pool.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]).catch(() => {});
     const token = signToken({ id: user.id, role: user.role, email: user.email });

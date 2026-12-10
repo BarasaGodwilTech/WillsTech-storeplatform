@@ -73,6 +73,8 @@ const AuthService = {
         method: 'POST',
         body: JSON.stringify({ name: displayName, email, password }),
       });
+      // New accounts get no sign-in token until the emailed code is entered.
+      if (data.needsVerification) return { needsVerification: true, email: data.email || email, sent: data.sent !== false, devCode: data.devCode, error: data.error };
       localStorage.setItem(TOKEN_KEY, data.token);
       const user = mapUser(data.user);
       this._notify(user);
@@ -98,6 +100,43 @@ const AuthService = {
       const user = mapUser(data.user);
       this._notify(user);
       return user;
+    } catch (error) {
+      throw this._handleError(error);
+    }
+  },
+
+  /**
+   * Finish sign-up with the 6-digit code from the email. Signs the user in on success.
+   * @param {string} email
+   * @param {string} code
+   * @returns {Promise<Object>} User object
+   */
+  async verifyEmail(email, code) {
+    try {
+      const data = await apiCall('/auth/verify-email', {
+        method: 'POST',
+        body: JSON.stringify({ email, code }),
+      });
+      localStorage.setItem(TOKEN_KEY, data.token);
+      const user = mapUser(data.user);
+      this._notify(user);
+      return user;
+    } catch (error) {
+      throw this._handleError(error);
+    }
+  },
+
+  /**
+   * Ask for a new confirmation code.
+   * @param {string} email
+   * @returns {Promise<Object>} { retryAfter?: seconds }
+   */
+  async resendVerification(email) {
+    try {
+      return await apiCall('/auth/resend-verification', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      });
     } catch (error) {
       throw this._handleError(error);
     }
@@ -273,7 +312,11 @@ const AuthService = {
    */
   _handleError(error) {
     console.error('[Auth Error]', error.message);
-    return new Error(error.message || 'An unexpected error occurred. Please try again.');
+    const out = new Error(error.message || 'An unexpected error occurred. Please try again.');
+    const d = error.data || {};
+    if (d.needsVerification) { out.needsVerification = true; out.email = d.email; out.devCode = d.devCode; }
+    if (d.expired) out.expired = true;
+    return out;
   },
 
   /**

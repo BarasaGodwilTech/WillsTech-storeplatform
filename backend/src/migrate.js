@@ -236,6 +236,12 @@ CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
 CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC);
 -- The store owner's own account is trusted.
 UPDATE users SET email_verified = true WHERE role = 'admin' AND email_verified = false;
+
+-- ── v4: email confirmation codes ────────────────────────────────────────
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_hash     TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_expires  TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_sent_at  TIMESTAMPTZ;
 `;
 
 // One-time data steps; each is recorded in site_settings so it never runs twice.
