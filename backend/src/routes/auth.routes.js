@@ -8,6 +8,7 @@ const { requireAuth, BLOCKED_MESSAGE } = require('../middleware/auth');
 const { checkEmail, normalizeEmail } = require('../lib/emailCheck');
 const { issueCode, codeMatches, MAX_ATTEMPTS } = require('../lib/emailVerify');
 const mailer = require('../lib/mailer');
+const { sendResetEmail } = require('../lib/resetEmail');
 
 const router = express.Router();
 
@@ -70,6 +71,7 @@ router.post('/google', async (req, res) => {
     const name = String(payload.name || email.split('@')[0]).trim().slice(0, 120) || 'Customer';
 
     let { rows } = await pool.query('SELECT * FROM users WHERE google_id = $1', [googleId]);
+    let isNew = false;
     let user = rows[0];
 
     if (!user) {
@@ -94,6 +96,7 @@ router.post('/google', async (req, res) => {
              VALUES ($1, $2, NULL, 'customer', $3, 'google', true, $4, $5) RETURNING *`,
             [name, email, googleId, picture, req.ip || null]));
           user = rows[0];
+          isNew = true;
         } catch (e) {
           if (e && e.code === '23505') {      // two sign-ins raced: use the account the other one just made
             ({ rows } = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2 LIMIT 1', [googleId, email]));
@@ -109,7 +112,7 @@ router.post('/google', async (req, res) => {
     ({ rows } = await pool.query('UPDATE users SET last_login_at = now() WHERE id = $1 RETURNING *', [user.id]));
     user = rows[0];
     const token = signToken({ id: user.id, role: user.role, email: user.email });
-    res.json({ token, user: publicUser(user) });
+    res.json({ token, user: publicUser(user), isNew });
   } catch (err) {
     console.error('[auth] google sign-in error:', err.message);
     res.status(500).json({ error: 'Could not sign you in with Google' });
@@ -358,7 +361,7 @@ router.post('/forgot-password', async (req, res) => {
     const { email } = req.body || {};
     if (!email) return res.status(400).json({ error: 'email is required' });
 
-    const { rows } = await pool.query(`SELECT id FROM users WHERE email = $1 AND status <> 'blocked'`, [normalizeEmail(email)]);
+    const { rows } = await pool.query(`SELECT id, name, email FROM users WHERE email = $1 AND status <> 'blocked'`, [normalizeEmail(email)]);
     const genericResponse = { ok: true, message: 'If an account exists for that email, a reset link has been sent.' };
 
     if (!rows.length) return res.json(genericResponse);
@@ -377,7 +380,8 @@ router.post('/forgot-password', async (req, res) => {
     // ── Plug in a real email provider here ────────────────────────────
     // Example with a provider's SDK:
     //   await emailProvider.send({ to: email, subject: 'Reset your password', ... resetLink ... });
-    console.log(`[auth] Password reset requested for ${email}. Link: ${resetLink}`);
+    if (process.env.NODE_ENV === 'development') console.log(`[auth] Password reset link for ${email}: ${resetLink}`);
+    sendResetEmail({ to: rows[0].email, name: rows[0].name, link: resetLink });
 
     // SECURITY: the reset link is the only thing protecting the account, so it must never
     // be returned to a remote caller. It is only echoed back when the server is explicitly in

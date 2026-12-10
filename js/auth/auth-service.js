@@ -76,6 +76,7 @@ const AuthService = {
       // New accounts get no sign-in token until the emailed code is entered.
       if (data.needsVerification) return { needsVerification: true, email: data.email || email, sent: data.sent !== false, devCode: data.devCode, error: data.error };
       localStorage.setItem(TOKEN_KEY, data.token);
+      try { sessionStorage.setItem('wt-welcome', data.isNew ? 'new' : 'back'); } catch (e) { /* ignore */ }
       const user = mapUser(data.user);
       this._notify(user);
       return user;

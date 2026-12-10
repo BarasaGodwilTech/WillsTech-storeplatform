@@ -337,6 +337,9 @@
     }
   } catch (e) { /* ignore */ }
 
+  // one-time greeting after Google sign-in (new account vs returning customer)
+  try { const w = sessionStorage.getItem('wt-welcome'); if (w) { sessionStorage.removeItem('wt-welcome'); setTimeout(() => showNotification(w === 'new' ? "Welcome to Will's Tech Store! Your account is ready." : 'Welcome back!', 'success'), 700); } } catch (e) { /* ignore */ }
+
   // ── Boot ───────────────────────────────────────────────
   Cart.init();
   if (window.Search && Search.init) { try { Search.init(); } catch (e) { console.warn('[Search] init failed', e); } }

@@ -9,6 +9,9 @@ const { pool } = require('../db');
 const { requireAdmin } = require('../middleware/auth');
 const { forget } = require('../lib/userStatus');
 const { isDisposable } = require('../lib/emailCheck');
+const crypto = require('crypto');
+const { sendResetEmail } = require('../lib/resetEmail');
+const { issueCode } = require('../lib/emailVerify');
 
 const router = express.Router();
 router.use(requireAdmin);
@@ -79,6 +82,61 @@ router.post('/users/bulk', async (req, res) => {
 });
 
 // POST /api/admin/users/:id/:action  (block | unblock | verify)   and   DELETE /api/admin/users/:id
+// ── Account assistance: look at one customer, fix their details, help them get back in ─────────────────────────
+const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+const getCustomer = async (id) => (await pool.query(`SELECT *, (password_hash IS NOT NULL) AS has_password FROM users WHERE id = $1 AND role <> 'admin'`, [id])).rows[0];
+
+router.get('/users/:id/detail', async (req, res) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'Invalid account' });
+    const r = await getCustomer(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Customer account not found' });
+    const n = await pool.query('SELECT count(*)::int AS n FROM orders WHERE user_id = $1', [r.id]);
+    const o = await pool.query('SELECT id, total, status, created_at FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 8', [r.id]);
+    res.json({ user: shape({ ...r, orders: n.rows[0].n }, new Map()), orders: o.rows });
+  } catch (e) { console.error('[admin] user detail:', e.message); res.status(500).json({ error: 'Could not load that account' }); }
+});
+
+router.put('/users/:id', async (req, res) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'Invalid account' });
+    const name = clean(req.body && req.body.name, 120), phone = clean(req.body && req.body.phone, 30) || null;
+    if (name.length < 2) return res.status(400).json({ error: 'Name must be at least 2 characters' });
+    const r = await pool.query(`UPDATE users SET name = $1, phone = $2, updated_at = now() WHERE id = $3 AND role <> 'admin'`, [name, phone, req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ error: 'Customer account not found' });
+    forget(req.params.id);
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] user edit:', e.message); res.status(500).json({ error: 'Could not save those changes' }); }
+});
+
+router.post('/users/:id/send-reset', async (req, res) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'Invalid account' });
+    const u = await getCustomer(req.params.id);
+    if (!u) return res.status(404).json({ error: 'Customer account not found' });
+    if (u.status === 'blocked') return res.status(400).json({ error: 'Unblock this account first.' });
+    const token = crypto.randomBytes(32).toString('hex');
+    await pool.query('UPDATE users SET reset_token_hash = $1, reset_token_expires = $2 WHERE id = $3',
+      [crypto.createHash('sha256').update(token).digest('hex'), new Date(Date.now() + 60 * 60 * 1000), u.id]);
+    const base = (process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const r = await sendResetEmail({ to: u.email, name: u.name, link: `${base}/reset-password?token=${token}` });
+    if (!r.sent) return res.status(400).json({ error: r.error || 'Could not send the email' });
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] send-reset:', e.message); res.status(500).json({ error: 'Could not send the reset link' }); }
+});
+
+router.post('/users/:id/resend-code', async (req, res) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'Invalid account' });
+    const u = await getCustomer(req.params.id);
+    if (!u) return res.status(404).json({ error: 'Customer account not found' });
+    if (u.email_verified) return res.status(400).json({ error: 'This email is already verified.' });
+    const r = await issueCode(u, { respectCooldown: true });
+    if (!r.sent) return res.status(400).json({ error: r.cooldown ? `Please wait ${r.cooldown}s before sending another code.` : (r.error || 'Could not send the code') });
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] resend-code:', e.message); res.status(500).json({ error: 'Could not send the code' }); }
+});
+
 router.post('/users/:id/:action', async (req, res) => {
   try {
     const { id, action } = req.params;
