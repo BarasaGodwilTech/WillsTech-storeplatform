@@ -9,10 +9,10 @@ A.short=function(n){n=Number(n)||0;return n>=1e6?'UGX '+(n/1e6).toFixed(2).repla
 A.date=function(d){return d?new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'—'};
 A.ago=function(d){var s=(Date.now()-new Date(d))/1000;if(s<60)return'just now';if(s<3600)return Math.floor(s/60)+' min ago';if(s<86400)return Math.floor(s/3600)+' hr ago';if(s<172800)return'Yesterday';return A.date(d)};
 A.debounce=function(f,ms){var t;return function(){var a=arguments,c=this;clearTimeout(t);t=setTimeout(function(){f.apply(c,a)},ms||200)}};
-A.api=async function(path,o){o=o||{};var h=Object.assign({},o.headers||{});var tk=localStorage.getItem(TOKEN);if(tk)h.Authorization='Bearer '+tk;
+A.api=async function(path,o){o=o||{};var h=Object.assign({},o.headers||{});var tk=sessionStorage.getItem(TOKEN);if(tk)h.Authorization='Bearer '+tk;
   if(o.body&&!(o.body instanceof FormData)){h['Content-Type']='application/json';if(typeof o.body!=='string')o.body=JSON.stringify(o.body)}
   var r=await fetch('/api'+path,Object.assign({},o,{headers:h}));
-  if(r.status===401||r.status===403){localStorage.removeItem(TOKEN);location.replace('/admin/login');throw new Error('Session expired')}
+  if(r.status===401||r.status===403){sessionStorage.removeItem(TOKEN);location.replace('/admin/login');throw new Error('Session expired')}
   var d=null;try{d=await r.json()}catch(e){}
   if(!r.ok)throw new Error((d&&d.error)||'Request failed ('+r.status+')');return d};
 /* cached GET (stale-while-revalidate not needed; explicit invalidate) */
@@ -35,15 +35,15 @@ var NAV=[['Overview',[['dashboard','Dashboard','house']]],['Sell',[['orders','Or
 A.counts={};
 function renderNav(){var cur=(location.hash||'#dashboard').slice(1).split('/')[0],h='<div class="brand"><img class="logo" src="favicon.svg?v=4" alt="" width="38" height="38"><div><b>Will\'s Tech</b><small>ADMIN</small></div></div>';
   NAV.forEach(function(g){h+='<div class="grp">'+g[0].toUpperCase()+'</div>';g[1].forEach(function(i){var c=A.counts[i[0]];h+='<a class="nav'+(cur===i[0]?' on':'')+'" href="#'+i[0]+'"><i class="fa-solid fa-'+i[2]+'"></i>'+i[1]+(c?'<span class="cnt">'+c+'</span>':'')+'</a>'})});
-  var u={};try{u=JSON.parse(localStorage.getItem('willstech_admin_user')||'{}')}catch(e){}var ini=(u.name||'WT').split(/\s+/).map(function(x){return x[0]}).join('').slice(0,2).toUpperCase();
+  var u={};try{u=JSON.parse(sessionStorage.getItem('willstech_admin_user')||'{}')}catch(e){}var ini=(u.name||'WT').split(/\s+/).map(function(x){return x[0]}).join('').slice(0,2).toUpperCase();
   h+='<div class="sp"></div><a class="nav" href="/" target="_blank"><i class="fa-solid fa-arrow-up-right-from-square"></i>View store</a><div class="acct"><div class="av">'+A.esc(ini)+'</div><div style="flex:1;min-width:0"><b>'+A.esc(u.name||'Admin')+'</b><small>Store owner</small></div><button class="ibtn" id="lo" title="Sign out" style="width:32px;height:32px;color:#fff;border-color:rgba(255,255,255,.2)"><i class="fa-solid fa-right-from-bracket"></i></button></div>';
-  $('#sb').innerHTML=h;$('#topav').textContent=ini;$('#lo').onclick=function(){localStorage.removeItem(TOKEN);location.replace('/admin/login')}}
+  $('#sb').innerHTML=h;$('#topav').textContent=ini;$('#lo').onclick=function(){sessionStorage.removeItem(TOKEN);location.replace('/admin/login')}}
 /* ---------- notifications (bell): everything that needs the owner, in one list ---------- */
 A.notes=[];
 /* The red dot means "something new since you last opened the bell". The list inside always shows everything that still needs you. */
 var SEEN='wt_admin_seen_notes';
-var seenKeys=function(){try{return JSON.parse(localStorage.getItem(SEEN)||'[]')}catch(e){return[]}};
-var saveSeen=function(k){try{localStorage.setItem(SEEN,JSON.stringify(k))}catch(e){}};
+var seenKeys=function(){try{return JSON.parse(sessionStorage.getItem(SEEN)||'[]')}catch(e){return[]}};
+var saveSeen=function(k){try{sessionStorage.setItem(SEEN,JSON.stringify(k))}catch(e){}};
 A.paintDot=function(){var seen=seenKeys(),fresh=A.notes.some(function(x){return seen.indexOf(x.k)<0}),d=$('#bdot');if(d)d.classList.toggle('hidden',!fresh);var b=$('#bell');if(b)b.setAttribute('aria-label',A.notes.length?'Notifications, '+A.notes.length+' need you':'Notifications')};
 A.refreshCounts=async function(){try{var r=await Promise.all([A.api('/admin/summary'),A.api('/admin/analytics?days=30')]),s=r[0],a=r[1],d=a.delivery||{},pr=a.products||{},n=[];
   A.counts.orders=s.pending;A.counts.messages=s.newMessages;
@@ -81,7 +81,7 @@ async function route(){A.closeDrawer();$('#sb').classList.remove('on');var p=(lo
 window.addEventListener('hashchange',route);
 
 /* ---------- theme / chrome ---------- */
-function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('wt_admin_theme',t)}catch(e){}$('#theme').innerHTML='<i class="fa-solid fa-'+(t==='dark'?'sun':'moon')+'"></i>'}
+function setTheme(t){document.documentElement.dataset.theme=t;try{sessionStorage.setItem('wt_admin_theme',t)}catch(e){}$('#theme').innerHTML='<i class="fa-solid fa-'+(t==='dark'?'sun':'moon')+'"></i>'}
 $('#theme').onclick=function(){setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark')};
 $('#burger').onclick=function(){$('#sb').classList.toggle('on')};$('#dbg').onclick=A.closeDrawer;$('#bell').onclick=A.toggleNotes;
 setTheme(document.documentElement.dataset.theme||'light');
@@ -101,7 +101,7 @@ document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key
 A.pages.dashboard=async function(v){var days=A.state.days||30;
   var d=await A.api('/admin/analytics?days='+days),t=d.totals,pc=function(a,b){return b?Math.round((a-b)/b*1000)/10:null};
   var rc=pc(t.rev,t.prev_rev),oc=pc(t.ord,t.prev_ord),st={};d.status.forEach(function(x){st[x.status]=x.n});
-  var u={};try{u=JSON.parse(localStorage.getItem('willstech_admin_user')||'{}')}catch(e){}var hr=new Date().getHours(),gr=hr<12?'Good morning':hr<17?'Good afternoon':'Good evening';
+  var u={};try{u=JSON.parse(sessionStorage.getItem('willstech_admin_user')||'{}')}catch(e){}var hr=new Date().getHours(),gr=hr<12?'Good morning':hr<17?'Good afternoon':'Good evening';
   var delta=function(x){return x==null?'<span class="b b-n">new</span>':'<span class="b b-'+(x>=0?'ok':'bad')+'">'+(x>=0?'+':'')+x+'%</span>'};
   var kpi=function(l,val,ic,bg,fg,dl,sub,hl){return'<div class="card kpi'+(hl?' hl':'')+'"><div class="t"><span>'+l+'</span><div class="chip" style="background:'+bg+';color:'+fg+'"><i class="fa-solid fa-'+ic+'"></i></div></div><div class="v">'+val+'</div><div class="d">'+dl+' '+sub+'</div></div>'};
   var pend=st.pending||0,P=d.products;

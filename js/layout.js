@@ -327,14 +327,15 @@
     catch (err) { btn.disabled = false; showNotification(err.message || 'Could not subscribe right now.', 'error'); }
   });
 
-  // storage notice
+  // storage notice: a small, non-blocking note that fades by itself (we set no tracking cookies)
   try {
-    if (!localStorage.getItem('wt-cookie-ok')) {
-      const c = createElement('div', 'cookie-bar');
-      c.innerHTML = `<div>We use your browser's storage to remember your cart and theme. No ad tracking. <a href="${WT.page('/cookies')}">Details</a></div><div class="row"><button class="btn btn-primary btn-sm" id="cookie-ok">Got it</button></div>`;
+    if (!localStorage.getItem('wt-cookie-ok')) setTimeout(() => {
+      const c = createElement('div', 'priv-pill'); c.setAttribute('role', 'status');
+      c.innerHTML = `<i class="fa-solid fa-lock"></i><span>No ad tracking. Your cart &amp; theme stay on this device.</span><a href="${WT.page('/cookies')}">Learn more</a><button type="button" aria-label="Dismiss"><i class="fa-solid fa-xmark"></i></button>`;
       document.body.appendChild(c);
-      c.querySelector('#cookie-ok').addEventListener('click', () => { localStorage.setItem('wt-cookie-ok', '1'); c.remove(); });
-    }
+      const done = () => { try { localStorage.setItem('wt-cookie-ok', '1'); } catch (x) { /* ignore */ } c.classList.add('out'); setTimeout(() => c.remove(), 400); };
+      c.querySelector('button').addEventListener('click', done); setTimeout(done, 9000);
+    }, 1800);
   } catch (e) { /* ignore */ }
 
   // ── Boot ───────────────────────────────────────────────

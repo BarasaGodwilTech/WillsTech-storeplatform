@@ -298,3 +298,6 @@ AuthService._init();
 window.AuthService = AuthService;
 
 export default AuthService;
+
+// Keep every open tab in step: sign in or out in one tab and the others follow.
+window.addEventListener('storage', (e) => { if (e.key === TOKEN_KEY) AuthService._init(); });

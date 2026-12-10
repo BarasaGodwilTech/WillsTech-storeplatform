@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#2a1262">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/css/admin.css">
-<script>try{var t=localStorage.getItem('wt_admin_theme');if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+<script>try{var t=sessionStorage.getItem('wt_admin_theme');if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
 </head><body>
 <div class="login">
   <div class="l">
@@ -30,11 +30,11 @@
   </div>
 </div>
 <script>
-if(localStorage.getItem('willstech_admin_token'))location.replace("/admin");
+if(sessionStorage.getItem('willstech_admin_token'))location.replace("/admin");
 document.getElementById('f').addEventListener('submit',async function(ev){ev.preventDefault();
  var b=document.getElementById('go'),er=document.getElementById('err');b.disabled=true;b.textContent='Signing in…';er.classList.add('hidden');
  try{var r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e.value.trim(),password:p.value})});
   var d=await r.json().catch(function(){return{}});if(!r.ok)throw new Error(d.error||'Could not sign in');
-  localStorage.setItem('willstech_admin_token',d.token);localStorage.setItem('willstech_admin_user',JSON.stringify(d.user));location.href="/admin";
+  sessionStorage.setItem('willstech_admin_token',d.token);sessionStorage.setItem('willstech_admin_user',JSON.stringify(d.user));location.href="/admin";
  }catch(x){er.textContent=x.message;er.classList.remove('hidden');b.disabled=false;b.textContent='Sign in';}});
 </script></body></html>

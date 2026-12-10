@@ -224,7 +224,7 @@ A.pages.photos=async function(v){var timer;
   await draw()};
 
 /* =========================== SETTINGS =========================== */
-A.pages.settings=async function(v){var u={};try{u=JSON.parse(localStorage.getItem('willstech_admin_user')||'{}')}catch(e){}
+A.pages.settings=async function(v){var u={};try{u=JSON.parse(sessionStorage.getItem('willstech_admin_user')||'{}')}catch(e){}
   v.innerHTML=A.head('Settings','Your account and data')+'<div class="card"><div class="ch"><h2>Appearance</h2></div><div class="setrow"><div><b>Dark mode</b><small>Easier on the eyes at night. Saved on this device.</small></div><label class="sw"><input type="checkbox" id="dm"'+(document.documentElement.dataset.theme==='dark'?' checked':'')+'><span></span></label></div></div>'+
    '<div class="card"><div class="ch"><h2>Change password</h2></div><div class="pad" style="padding-top:0;display:flex;flex-direction:column;gap:14px;max-width:420px"><div class="f"><label>Signed in as</label><input class="inp" value="'+E(u.email||'')+'" disabled></div><div class="f"><label>Current password</label><input class="inp" id="p0" type="password" autocomplete="current-password"></div><div class="f"><label>New password <small>(6+ characters)</small></label><input class="inp" id="p1" type="password" autocomplete="new-password"></div><div><button class="btn btn-y" id="pw">Update password</button></div></div></div>'+
    '<div class="card"><div class="ch"><h2>Backup</h2></div><div class="setrow"><div><b>Download everything</b><small>Products, orders, customers, codes, reviews and subscribers in one JSON file.</small></div><button class="btn btn-s" id="bk"><i class="fa-solid fa-download"></i>Download backup</button></div></div>';
