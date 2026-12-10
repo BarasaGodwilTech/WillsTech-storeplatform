@@ -12,7 +12,7 @@ window.API_BASE = '/api';
  * don't each repeat token handling and error parsing.
  */
 window.apiFetch = async function apiFetch(path, options = {}) {
-  const token = localStorage.getItem('willstech_token');
+  const token = localStorage.getItem('willstech_token') || localStorage.getItem('willstech_admin_token');
   const headers = Object.assign(
     { 'Content-Type': 'application/json' },
     options.headers || {},

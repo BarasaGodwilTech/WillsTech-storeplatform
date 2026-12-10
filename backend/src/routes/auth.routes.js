@@ -33,11 +33,8 @@ let googleClient = null;
 const gClient = () => googleClient || (googleClient = new OAuth2Client());
 
 // The storefront asks which sign-in methods are switched on, so the Client ID never has to be hard-coded in a page.
-// Email + password sign-up stays OFF until email verification exists (set EMAIL_SIGNUP_ENABLED=true to switch it on).
-const emailSignupOn = () => String(process.env.EMAIL_SIGNUP_ENABLED || '').trim().toLowerCase() === 'true';
-
 router.get('/config', (req, res) => {
-  res.set('Cache-Control', 'no-store').json({ googleClientId: googleClientId() || null, emailSignup: emailSignupOn() });
+  res.set('Cache-Control', 'no-store').json({ googleClientId: googleClientId() || null });
 });
 
 router.post('/google', async (req, res) => {
@@ -66,7 +63,6 @@ router.post('/google', async (req, res) => {
     const picture = payload.picture ? String(payload.picture).slice(0, 500) : null;
     const name = String(payload.name || email.split('@')[0]).trim().slice(0, 120) || 'Customer';
 
-    let isNew = false;
     let { rows } = await pool.query('SELECT * FROM users WHERE google_id = $1', [googleId]);
     let user = rows[0];
 
@@ -92,7 +88,6 @@ router.post('/google', async (req, res) => {
              VALUES ($1, $2, NULL, 'customer', $3, 'google', true, $4, $5) RETURNING *`,
             [name, email, googleId, picture, req.ip || null]));
           user = rows[0];
-          isNew = true;
         } catch (e) {
           if (e && e.code === '23505') {      // two sign-ins raced: use the account the other one just made
             ({ rows } = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2 LIMIT 1', [googleId, email]));
@@ -108,7 +103,7 @@ router.post('/google', async (req, res) => {
     ({ rows } = await pool.query('UPDATE users SET last_login_at = now() WHERE id = $1 RETURNING *', [user.id]));
     user = rows[0];
     const token = signToken({ id: user.id, role: user.role, email: user.email });
-    res.json({ token, user: publicUser(user), isNew });
+    res.json({ token, user: publicUser(user) });
   } catch (err) {
     console.error('[auth] google sign-in error:', err.message);
     res.status(500).json({ error: 'Could not sign you in with Google' });
@@ -116,7 +111,6 @@ router.post('/google', async (req, res) => {
 });
 
 router.post('/register', async (req, res) => {
-  if (!emailSignupOn()) return res.status(403).json({ error: 'Sign-up with email is paused until email verification is ready. Please continue with Google.' });
   try {
     const { name, password, phone } = req.body || {};
     if (!name || !req.body.email || !password) {

@@ -101,16 +101,6 @@ const AuthUI = {
       }
     });
 
-    // Email sign-up is switched off server-side until email verification exists: show Google only.
-    window.apiFetch('/auth/config').then((c) => {
-      if (!c || c.emailSignup !== false) return;
-      registerForm.hidden = true;
-      const dv = document.querySelector('.auth-divider'); if (dv) dv.hidden = true;
-      const n = document.createElement('div'); n.className = 'auth-notice';
-      n.innerHTML = '<i class="fa-solid fa-shield-halved"></i><div><b>Sign up with Google for now</b><p>Email sign-up returns once we can verify email addresses. Already registered? <a href="/login">Sign in</a>.</p></div>';
-      registerForm.parentNode.insertBefore(n, registerForm);
-    }).catch(() => {});
-
     this.initGoogleSignIn({ slotId: 'google-signin-register', errorDiv, text: 'signup_with' });
 
     this.initPasswordToggle('register-password', 'register-toggle-password');

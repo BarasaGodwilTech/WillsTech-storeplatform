@@ -10,8 +10,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/css/admin.css">
-<script>try{var t=sessionStorage.getItem('wt_admin_theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');document.documentElement.dataset.theme=t;}catch(e){}
-if(!sessionStorage.getItem('willstech_admin_token'))location.replace('/admin/login');</script>
+<script>try{var t=localStorage.getItem('wt_admin_theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');document.documentElement.dataset.theme=t;}catch(e){}
+if(!localStorage.getItem('willstech_admin_token'))location.replace('/admin/login');</script>
 </head><body>
 <div class="app">
   <aside class="sb" id="sb"></aside>
