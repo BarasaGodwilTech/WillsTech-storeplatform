@@ -400,6 +400,7 @@ const AuthUI = {
         <div style="height:8px; background:var(--bg-surface); border-radius:4px; overflow:hidden; border:1px solid var(--border);">
           <div style="width:${stats.completion}%; height:100%; background:var(--accent); border-radius:4px; transition:width 0.5s;"></div>
         </div>
+        ${stats.completion < 100 ? '<button type="button" data-open-onboarding style="margin-top:12px;background:none;border:0;padding:0;color:var(--accent);font-weight:600;cursor:pointer;font:inherit;font-weight:600"><i class="fa-solid fa-location-dot"></i> Add your phone and delivery address</button>' : ''}
       </div>
     `;
   },

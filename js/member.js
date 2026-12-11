@@ -1,7 +1,7 @@
 /* member.js — for signed-in customers only: the notification bell and the one-time "finish setting up" form. */
 (function () {
   'use strict';
-  const TOKEN = 'willstech_token', SKIP = 'wt-onboard-skip';
+  const TOKEN = 'willstech_token';
   const tok = () => { try { return localStorage.getItem(TOKEN); } catch (e) { return null; } };
   const api = (p, o) => window.apiFetch(p, o);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -47,28 +47,40 @@
     window.addEventListener('storage', (e) => { if (e.key === TOKEN) load(); });
   }
 
-  // ── First sign-in: ask for phone + delivery address once (skippable) ─────────────────
-  async function onboard() {
-    if (!tok() || /^\/(checkout|login|register|reset-password|admin)/.test(location.pathname)) return;
-    try { if (Date.now() - (Number(localStorage.getItem(SKIP)) || 0) < 7 * 864e5) return; } catch (e) { /* ignore */ }
-    let me, list;
-    try { me = (await api('/auth/me')).user; list = (await api('/account/addresses')).addresses || []; } catch (e) { return; }
-    if (!me || (me.phone && list.length)) return;
+  // ── First sign-in: ask for phone + delivery address ONCE per account (never nags; reachable later from My account) ──
+  let onbOpen = false;
+  async function onboard(force) {
+    if (onbOpen || !tok()) return;
+    if (!force && /^\/(checkout|login|register|reset-password|admin)/.test(location.pathname)) return;
+    let me;
+    try {
+      if (!force) { const st = await api('/account/onboarding'); if (!st || !st.show) return; }
+      me = (await api('/auth/me')).user;
+    } catch (e) { return; }
+    if (!me) return;
+    if (!force) api('/account/onboarding/done', { method: 'POST', body: '{}' }).catch(() => {});   // seen once = never again
+    onbOpen = true;
     const wrap = document.createElement('div'); wrap.className = 'onb-back';
     wrap.innerHTML = `<form class="onb" role="dialog" aria-modal="true" aria-labelledby="onb-t" novalidate>
       <h2 id="onb-t">Finish setting up</h2><p>Add your delivery details once and checkout takes one tap. You can change them any time in My account.</p>
       <label>Full name<input name="name" autocomplete="name" value="${esc(me.name || '')}" required></label>
-      <label>Phone number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="e.g. 0751 924 844" value="${esc(me.phone || '')}" required></label>
-      <label>Town / city<input name="city" list="onb-cities" autocomplete="address-level2" placeholder="e.g. Mbale" required></label>
+      <div class="onb-row">
+        <label>Phone number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="0751 924 844" value="${esc(me.phone || '')}" required></label>
+        <label>Town / city<input name="city" list="onb-cities" autocomplete="address-level2" placeholder="e.g. Mbale" required></label>
+      </div>
       <datalist id="onb-cities"><option>Kampala</option><option>Wakiso</option><option>Entebbe</option><option>Jinja</option><option>Mbale</option><option>Mbarara</option><option>Gulu</option></datalist>
       <label>Street / area<input name="street" autocomplete="street-address" placeholder="Where should we deliver?" required></label>
       <label>Landmark <small>(optional)</small><input name="landmark" placeholder="Near a school, shop or stage"></label>
       <p class="onb-err" role="alert" hidden></p>
       <div class="onb-actions"><button type="button" class="onb-skip">Not now</button><button type="submit" class="onb-save">Save details</button></div></form>`;
     document.body.appendChild(wrap);
+    const prevOverflow = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
     const f = wrap.querySelector('form'), err = wrap.querySelector('.onb-err');
-    const close = () => wrap.remove();
-    wrap.querySelector('.onb-skip').addEventListener('click', () => { try { localStorage.setItem(SKIP, String(Date.now())); } catch (e) { /* ignore */ } close(); });
+    const close = () => { onbOpen = false; document.documentElement.style.overflow = prevOverflow; document.removeEventListener('keydown', onKey); wrap.remove(); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector('.onb-skip').addEventListener('click', close);
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const v = Object.fromEntries(new FormData(f).entries()); Object.keys(v).forEach((k) => { v[k] = String(v[k]).trim(); });
@@ -83,7 +95,8 @@
         load();
       } catch (x) { err.hidden = false; err.textContent = x.message || 'Could not save. Try again.'; save.disabled = false; save.textContent = 'Save details'; }
     });
-    f.querySelector('input[name=phone]').focus();
+    f.querySelector('input[name=phone]').focus({ preventScroll: true });
   }
-  setTimeout(onboard, 3200);
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-open-onboarding]')) { e.preventDefault(); onboard(true); } });
+  setTimeout(() => onboard(false), 3200);
 })();

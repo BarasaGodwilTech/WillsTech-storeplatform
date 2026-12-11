@@ -254,6 +254,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMPTZ;
 `;
 
 // One-time data steps; each is recorded in site_settings so it never runs twice.
@@ -285,6 +286,9 @@ async function run() {
     await recalcAll(pool);
     console.log('[migrate] Cleared the old hand-entered product ratings.');
   });
+
+  // Everyone who already has an account has been through sign-up: only brand-new accounts see the first-sign-in form.
+  await once('onboarding-backfill-v1', async () => { await pool.query('UPDATE users SET onboarded_at = now() WHERE onboarded_at IS NULL'); });
 
   // The old "coming soon" landing-page settings are not used any more.
   await pool.query(`DELETE FROM site_settings WHERE key IN ('hero', 'content', 'social')`);

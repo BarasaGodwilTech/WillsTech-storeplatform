@@ -401,4 +401,17 @@ router.get('/export', async (req, res) => {
   }
 });
 
+// First-sign-in details form: offered at most once per account (it is marked as seen the moment it is shown).
+router.get('/onboarding', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT u.phone, u.onboarded_at, (SELECT count(*)::int FROM addresses a WHERE a.user_id = u.id) AS addr FROM users u WHERE u.id = $1', [req.user.id]);
+    const u = rows[0] || {};
+    res.json({ show: !u.onboarded_at && (!u.phone || !u.addr) });
+  } catch (e) { res.status(500).json({ error: 'Could not load' }); }
+});
+router.post('/onboarding/done', async (req, res) => {
+  try { await pool.query('UPDATE users SET onboarded_at = COALESCE(onboarded_at, now()) WHERE id = $1', [req.user.id]); res.json({ ok: true }); }
+  catch (e) { res.status(500).json({ error: 'Could not save' }); }
+});
+
 module.exports = router;
