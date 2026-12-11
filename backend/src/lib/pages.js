@@ -20,7 +20,7 @@ const PAGES = {
   '/home': 'pages/home.html',   // public landing page for Google's app-verification review; the store itself stays at /
 };
 // pages that should not show up in search results or link previews
-const PRIVATE = new Set(['/cart', '/checkout', '/order-confirmation', '/wishlist', '/login', '/register', '/reset-password', '/account', '/track-order']);
+const PRIVATE = new Set(['/cart', '/checkout', '/order-confirmation', '/wishlist', '/reset-password', '/account', '/track-order']);
 
  // Short, readable slug: the part of the name before the first " - " / "," / "(", cut at a whole word (max 60 chars).
 // The slug is only cosmetic; the product is found by the id at the end, and any other slug 301-redirects to this one.

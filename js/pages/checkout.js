@@ -12,7 +12,10 @@
   let cfg = FALLBACK_CFG, coupon = null, busy = false;
   const f = {};   // form state
 
+  const toLogin = () => location.replace('/login?redirect=' + encodeURIComponent('/checkout'));
   WT.ready(async () => {
+    // Checkout is for signed-in customers only. The cart is kept, so they come straight back here after signing in.
+    try { if (!localStorage.getItem('willstech_token')) return toLogin(); } catch (e) { /* ignore */ }
     const r = Products.allProducts.length ? Cart.reconcile(Products.allProducts) : { changed: [], unavailable: [] };
     if (!Cart.getItems().length) return empty();
     try { cfg = Object.assign({}, FALLBACK_CFG, await window.apiFetch('/shop/config')); } catch (e) { /* backend offline: use defaults */ }
@@ -168,6 +171,7 @@
       try { sessionStorage.setItem('wt-last-order', JSON.stringify({ order: data.order, quote: !!data.deliveryQuote })); sessionStorage.removeItem(DRAFT); localStorage.setItem(SAVED, JSON.stringify({ name: f.name, phone: f.phone, email: f.email, zone: f.zone, street: f.street, pay: f.pay, lat: f.lat, lng: f.lng })); } catch (x) { /* ignore */ }
       Cart.clear(); location.href = '/order-confirmation';
     } catch (ex) {
+      if (ex.status === 401) return toLogin();
       busy = false; btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-lock"></i> Place order · <span id="btn-total"></span>'; totals();
       const offline = !ex.status; // network failure / backend down
       err.hidden = false;

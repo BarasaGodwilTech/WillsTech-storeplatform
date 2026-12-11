@@ -9,6 +9,7 @@ const { checkEmail, normalizeEmail } = require('../lib/emailCheck');
 const { issueCode, codeMatches, MAX_ATTEMPTS } = require('../lib/emailVerify');
 const mailer = require('../lib/mailer');
 const { sendResetEmail } = require('../lib/resetEmail');
+const { notify } = require('../lib/notify');
 
 const router = express.Router();
 
@@ -97,6 +98,7 @@ router.post('/google', async (req, res) => {
             [name, email, googleId, picture, req.ip || null]));
           user = rows[0];
           isNew = true;
+          notify(pool, user.id, { kind: 'welcome', title: "Welcome to Will's Tech Store", body: 'Add your phone number and delivery address so checkout takes one tap.', link: '/account' });
         } catch (e) {
           if (e && e.code === '23505') {      // two sign-ins raced: use the account the other one just made
             ({ rows } = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2 LIMIT 1', [googleId, email]));
@@ -193,6 +195,7 @@ router.post('/verify-email', async (req, res) => {
               last_login_at = now(), updated_at = now() WHERE id = $1 RETURNING *`, [user.id]);
     const verified = rows[0];
     require('../lib/userStatus').forget(verified.id);
+    notify(pool, verified.id, { kind: 'welcome', title: "Welcome to Will's Tech Store", body: 'Your email is confirmed. Add your phone number and delivery address so checkout takes one tap.', link: '/account' });
     const token = signToken({ id: verified.id, role: verified.role, email: verified.email });
     res.json({ token, user: publicUser(verified) });
   } catch (err) {

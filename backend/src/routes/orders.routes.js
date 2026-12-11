@@ -1,4 +1,5 @@
 const express = require('express');
+const { notify, orderNotice } = require('../lib/notify');
 const { pool } = require('../db');
 const { optionalAuth, requireAuth, requireAdmin } = require('../middleware/auth');
 const { rateLimit } = require('../middleware/rateLimit');
@@ -86,7 +87,8 @@ function cleanPin(a) {
 
 // POST /api/orders — create an order (guests and signed-in customers).
 // Prices, delivery fees, discounts and stock are ALWAYS checked here; nothing the browser sends is trusted.
-router.post('/', optionalAuth, async (req, res) => {
+// Orders need a signed-in customer (no guest orders): every order belongs to an account we can reach and notify.
+router.post('/', requireAuth, async (req, res) => {
   let client = null;
   let began = false;
   const fail = async (code, message) => { if (began && client) { try { await client.query('ROLLBACK'); } catch (e) { /* ignore */ } began = false; } return res.status(code).json({ error: message }); };
@@ -249,6 +251,7 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     await addEvent(client, before.id, status, clean(note, 300));
     if (pay) await addEvent(client, before.id, 'update', 'Payment received. Thank you!');
     await client.query('COMMIT');
+    if (before.user_id && status !== before.status) notify(pool, before.user_id, orderNotice(rows[0], status));
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) {
     try { if (client) await client.query('ROLLBACK'); } catch (e) { /* ignore */ }

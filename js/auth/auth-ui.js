@@ -382,19 +382,14 @@ const AuthUI = {
           <div class="stat-label">Total Orders</div>
         </div>
         <div class="account-stat-card">
-          <div class="stat-icon" style="background:#15803D1F; color:#15803D;"><i class="fa-solid fa-wallet"></i></div>
-          <div class="stat-value">${formatPrice(stats.totalSpent)}</div>
-          <div class="stat-label">Total Spent</div>
-        </div>
-        <div class="account-stat-card">
           <div class="stat-icon" style="background:#FF8A1F26; color:#A84B00;"><i class="fa-solid fa-heart"></i></div>
           <div class="stat-value">${stats.wishlistItems}</div>
           <div class="stat-label">Wishlist Items</div>
         </div>
         <div class="account-stat-card">
-          <div class="stat-icon" style="background:${stats.tier.color}20; color:${stats.tier.color};"><i class="fa-solid ${String(stats.tier.icon).startsWith('fa-') ? stats.tier.icon : 'fa-medal'}"></i></div>
-          <div class="stat-value">${stats.tier.name}</div>
-          <div class="stat-label">Member Tier</div>
+          <div class="stat-icon" style="background:#0E74901F; color:#0E7490;"><i class="fa-solid fa-location-dot"></i></div>
+          <div class="stat-value">${stats.savedAddresses || 0}</div>
+          <div class="stat-label">Saved Addresses</div>
         </div>
       </div>
       <div style="margin-top:var(--space-lg); padding:var(--space-md); background:var(--bg-surface); border-radius:var(--radius);">

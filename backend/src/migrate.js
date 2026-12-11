@@ -242,6 +242,18 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_hash     TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_expires  TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_attempts INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_sent_at  TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'info',
+  title      TEXT NOT NULL,
+  body       TEXT,
+  link       TEXT,
+  read_at    TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
 `;
 
 // One-time data steps; each is recorded in site_settings so it never runs twice.

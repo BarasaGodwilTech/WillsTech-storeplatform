@@ -38,6 +38,7 @@ const productRoutes = require('./src/routes/products.routes');
 const orderRoutes = require('./src/routes/orders.routes');
 const uploadRoutes = require('./src/routes/uploads.routes');
 const accountRoutes = require('./src/routes/account.routes');
+const notificationRoutes = require('./src/routes/notifications.routes');
 const shopRoutes = require('./src/routes/shop.routes');
 const pagesLib = require('./src/lib/pages');
 const seoLib = require('./src/lib/seo');
@@ -118,6 +119,7 @@ app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/account', accountRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/shop', shopRoutes);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -170,7 +172,7 @@ app.get('/sitemap.xml', async (req, res) => {
     const entry = (loc, d, freq, prio, extra) => `<url><loc>${seoLib.escXml(loc)}</loc>${lastmod(d)}<changefreq>${freq}</changefreq><priority>${prio}</priority>${extra || ''}</url>`;
     const cats = new Map();
     rows.forEach((r) => { if (!r.category) return; const k = seoLib.catSlug(r.category); const d = r.date_updated ? new Date(r.date_updated) : new Date(0); if (!cats.has(k) || d > cats.get(k)) cats.set(k, d); });
-    const staticPages = [['', 'daily', '1.0', newest], ['shop', 'daily', '0.9', newest], ['about', 'monthly', '0.5'], ['contact', 'monthly', '0.5'], ['faq', 'monthly', '0.6'], ['shipping', 'monthly', '0.5'], ['returns', 'monthly', '0.4'], ['privacy', 'yearly', '0.2'], ['terms', 'yearly', '0.2']];
+    const staticPages = [['', 'daily', '1.0', newest], ['shop', 'daily', '0.9', newest], ['login', 'monthly', '0.4'], ['register', 'monthly', '0.4'], ['about', 'monthly', '0.5'], ['contact', 'monthly', '0.5'], ['faq', 'monthly', '0.6'], ['shipping', 'monthly', '0.5'], ['returns', 'monthly', '0.4'], ['privacy', 'yearly', '0.2'], ['terms', 'yearly', '0.2']];
     const urls = [
       ...staticPages.map(([p, f, pr, d]) => entry(`${base}/${p}`, d, f, pr)),
       ...[...cats.entries()].map(([slug, d]) => entry(`${base}/shop/${slug}`, d, 'daily', '0.8')),

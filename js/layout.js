@@ -72,6 +72,10 @@
         </div>
         <button class="icon-btn theme-toggle" id="theme-toggle" aria-label="Switch colour theme"><i class="fa-solid fa-moon"></i></button>
         <a href="${WT.page('/wishlist')}" class="icon-btn wish-link" id="wish-link" aria-label="Wishlist"><i class="fa-regular fa-heart"></i><span class="cart-badge wish-badge" id="wish-badge" hidden>0</span></a>
+        <div class="notif" id="notif" hidden>
+          <button type="button" class="icon-btn" id="notif-btn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false"><i class="fa-regular fa-bell"></i><span class="cart-badge" id="notif-badge" hidden>0</span></button>
+          <div class="notif-panel" id="notif-panel" role="dialog" aria-label="Notifications" hidden></div>
+        </div>
         <div class="account-menu" id="account-menu">
           <a href="${WT.page('/account')}" class="icon-btn account-btn" id="account-btn" aria-label="My account" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu-panel">
             <i class="fa-regular fa-user account-icon" id="account-icon"></i>
@@ -339,6 +343,9 @@
 
   // one-time greeting after Google sign-in (new account vs returning customer)
   try { const w = sessionStorage.getItem('wt-welcome'); if (w) { sessionStorage.removeItem('wt-welcome'); setTimeout(() => showNotification(w === 'new' ? "Welcome to Will's Tech Store! Your account is ready." : 'Welcome back!', 'success'), 700); } } catch (e) { /* ignore */ }
+
+  // notifications bell + first-sign-in details form (only do anything for signed-in customers)
+  try { const m = document.createElement('script'); m.src = WT.root + 'js/member.js'; m.defer = true; document.head.appendChild(m); } catch (e) { /* ignore */ }
 
   // ── Boot ───────────────────────────────────────────────
   Cart.init();
