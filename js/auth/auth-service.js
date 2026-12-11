@@ -338,6 +338,9 @@ const AuthService = {
 
 AuthService._init();
 
+// Keep every open tab in step: sign in or out in one tab and the others follow.
+window.addEventListener('storage', (e) => { if (e.key === TOKEN_KEY) AuthService._init(); });
+
 // Expose to global scope
 window.AuthService = AuthService;
 

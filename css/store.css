@@ -752,3 +752,12 @@ body { overflow-x: clip; }            /* last-resort guard; wrapping above is wh
 .onb-err{margin:0;color:#ff6b6b;font-size:13px}.onb-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:4px}
 .onb-skip{border:0;background:none;color:inherit;opacity:.75;cursor:pointer;padding:10px 14px;font:inherit}
 .onb-save{border:0;border-radius:999px;background:#ff9a1f;color:#1c1540;font-weight:700;padding:12px 22px;cursor:pointer;font:inherit;font-weight:700}.onb-save:disabled{opacity:.6}
+
+/* storage note: small pill, never covers the page, fades itself */
+.priv-pill{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:10px;max-width:min(92vw,560px);padding:8px 8px 8px 16px;border-radius:999px;background:var(--bg-surface,#1c1540);color:var(--text,#fff);border:1px solid rgba(127,127,127,.28);box-shadow:var(--shadow-lg);font-size:13px;animation:pillIn .45s ease both;transition:opacity .35s,transform .35s}
+.priv-pill .fa-lock{color:#ff9a1f}.priv-pill a{color:inherit;text-decoration:underline;white-space:nowrap}
+.priv-pill button{border:0;background:transparent;color:inherit;width:28px;height:28px;border-radius:50%;cursor:pointer;flex:none}.priv-pill button:hover{background:rgba(127,127,127,.22)}
+.priv-pill.out{opacity:0;transform:translate(-50%,10px)}
+@keyframes pillIn{from{opacity:0;transform:translate(-50%,14px)}}
+@media(max-width:640px){.priv-pill{bottom:calc(84px + env(safe-area-inset-bottom));border-radius:16px;font-size:12.5px}}
+@media(prefers-reduced-motion:reduce){.skeleton{animation:none}.priv-pill{animation:none}}
