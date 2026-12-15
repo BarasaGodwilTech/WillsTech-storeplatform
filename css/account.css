@@ -320,7 +320,7 @@
   background: rgba(239, 68, 68, 0.1);
   border: 1px solid rgba(239, 68, 68, 0.3);
   border-radius: var(--radius);
-  color: #ef4444;
+  color: var(--flame-ink);
   font-size: 0.875rem;
   font-weight: 500;
   animation: auth-slide-down 0.3s ease;
@@ -591,12 +591,12 @@
 }
 
 .account-logout-btn {
-  color: #ef4444;
+  color: var(--flame-ink);
 }
 
 .account-logout-btn:hover {
   background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
+  color: var(--flame-ink);
 }
 
 /* Account Main Content */
@@ -744,7 +744,7 @@
 .danger-zone-title {
   font-size: 1.1rem;
   font-weight: 700;
-  color: #ef4444;
+  color: var(--flame-ink);
   margin-bottom: var(--space-sm);
 }
 
