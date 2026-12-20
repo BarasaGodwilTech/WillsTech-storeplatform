@@ -18,7 +18,7 @@ services:
       POSTGRES_PASSWORD: willstech
       POSTGRES_DB: willstechstore
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"   # reachable from this computer only, never from the internet
     volumes:
       - willstech_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -44,6 +44,17 @@ services:
       PORT: 4000
     ports:
       - "4000:4000"
+    volumes:
+      # Photos and banner media uploaded while R2 is not set up. Without this they vanish when the container is rebuilt.
+      - willstech_uploads_hero:/app/public/hero
+      - willstech_uploads_products:/app/public/images/products
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
   willstech_pgdata:
+  willstech_uploads_hero:
+  willstech_uploads_products:

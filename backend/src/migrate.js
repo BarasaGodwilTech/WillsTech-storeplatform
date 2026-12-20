@@ -255,6 +255,46 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMPTZ;
+
+-- ── v5: indexes for scale + hero manager ────────────────────────────────
+-- Products: the public catalogue and the admin table filter on these.
+CREATE INDEX IF NOT EXISTS idx_products_active_added ON products(date_added DESC, id DESC) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_products_added ON products(date_added DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_products_stock ON products(stock);
+-- Orders: admin lists, dashboard numbers, "my orders", customer grouping.
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_user_created ON orders(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_delivery ON orders(delivery_date) WHERE status IN ('confirmed','shipped');
+CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(customer_phone);
+-- "Verified buyer" check looks inside the items of an order.
+CREATE INDEX IF NOT EXISTS idx_orders_items_gin ON orders USING gin (items jsonb_path_ops);
+-- Reviews and misc.
+CREATE INDEX IF NOT EXISTS idx_reviews_product_created ON reviews(product_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_created ON reviews(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON contact_messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
+
+-- Hero banner on the home page: the admin controls the slides (video, image or product), their order and visibility.
+CREATE TABLE IF NOT EXISTS hero_slides (
+  id           BIGSERIAL PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK (kind IN ('video','image','product')),
+  title        TEXT,
+  tagline      TEXT,
+  media_url    TEXT,            -- video file / image file (uploaded here, or a link)
+  poster_url   TEXT,            -- still picture shown before a video plays
+  product_id   BIGINT,          -- 'product' slides: the product to show (NULL = pick the best one automatically)
+  cta_label    TEXT,
+  cta_url      TEXT,
+  orientation  TEXT NOT NULL DEFAULT 'portrait' CHECK (orientation IN ('portrait','landscape','square')),
+  sort_order   INTEGER NOT NULL DEFAULT 0,
+  active       BOOLEAN NOT NULL DEFAULT true,
+  starts_at    TIMESTAMPTZ,
+  ends_at      TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_hero_order ON hero_slides(sort_order, id);
 `;
 
 // One-time data steps; each is recorded in site_settings so it never runs twice.
@@ -289,6 +329,29 @@ async function run() {
 
   // Everyone who already has an account has been through sign-up: only brand-new accounts see the first-sign-in form.
   await once('onboarding-backfill-v1', async () => { await pool.query('UPDATE users SET onboarded_at = now() WHERE onboarded_at IS NULL'); });
+
+
+  // Hero: start with exactly what the home page showed before this was editable (auto product, video, auto product, video,
+  // auto product) so nothing changes until the owner edits it.
+  await once('hero-seed-v1', async () => {
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM hero_slides');
+    if (rows[0].n) return;
+    const v = (title, tagline, file) => [title, tagline, `/public/videos/${file}.mp4`, `/public/videos/posters/${file}.jpg`];
+    const a = v('iPhone 17 Pro', 'Pro cameras in cosmic orange', 'iphone-17-pro'), b = v('iPad', 'Bright colours, built for everyday', 'ipad-colors');
+    const seedRows = [['product', null], ['video', a], ['product', null], ['video', b], ['product', null]];
+    for (let i = 0; i < seedRows.length; i++) {
+      const [kind, x] = seedRows[i];
+      await pool.query(`INSERT INTO hero_slides (kind, title, tagline, media_url, poster_url, sort_order) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [kind, x ? x[0] : null, x ? x[1] : null, x ? x[2] : null, x ? x[3] : null, (i + 1) * 10]);
+    }
+    console.log('[migrate] Hero banner slides created from the current home page.');
+  });
+
+  // Optional, helps admin search on very large catalogues. Skipped quietly where the database does not allow extensions.
+  try {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_products_name_trgm ON products USING gin (name gin_trgm_ops)');
+  } catch (e) { console.warn('[migrate] pg_trgm not available (admin search stays fine up to ~50k products):', e.message); }
 
   // The old "coming soon" landing-page settings are not used any more.
   await pool.query(`DELETE FROM site_settings WHERE key IN ('hero', 'content', 'social')`);

@@ -5,9 +5,9 @@
   const humanize = (k) => String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
   let product, qty = 1, media = [], cur = 0;
 
-  WT.ready(() => {
+  WT.ready(async () => {
     const id = WT.productIdFromUrl();
-    product = Products.getProductById(id);
+    product = await Products.getFull(id);          // the complete record (description, specs); the list only has short ones
     if (!product || product.status !== 'active') return notFound();
     WT.recent.add(product.id);
     seo(); build(); related(); document.dispatchEvent(new CustomEvent('wt:sync-wishlist'));
@@ -16,6 +16,7 @@
     const drawn = JSON.stringify([product.name, product.price, product.originalPrice, product.stock, product.status]);
     document.addEventListener('wt:products-refreshed', () => {
       const now = Products.getProductById(product.id);
+      if (!now && Products.truncated) return;      // a very large catalogue: this product may simply not be in the browser's copy
       const live = now ? JSON.stringify([now.name, now.price, now.originalPrice, now.stock, now.status]) : null;
       if (live === drawn) return;
       try { if (Date.now() - Number(sessionStorage.getItem('wt-pdp-reload') || 0) < 30000) return; sessionStorage.setItem('wt-pdp-reload', String(Date.now())); } catch (e) { /* ignore */ }

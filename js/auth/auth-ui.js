@@ -267,16 +267,17 @@ const AuthUI = {
     });
 
     if (wrap) wrap.hidden = false;      // show the section first so the button can measure its real width
-    const width = Math.max(220, Math.min(400, Math.round(slot.getBoundingClientRect().width || slot.parentElement.clientWidth || 320)));
-    gis.renderButton(slot, {
-      type: 'standard',
-      theme: 'outline',
-      size: 'large',
-      text,
-      shape: 'rectangular',
-      logo_alignment: 'left',
-      width,
-    });
+    // Our own clean pill ("Continue with Google", like X) is what people see. Google's official button is drawn on top of it,
+    // invisible, so the click still goes straight to Google and the sign-in stays Google's own secure flow.
+    const G = '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true" focusable="false"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+    slot.classList.add('auth-google-pill');
+    slot.innerHTML = `<span class="agp-face" aria-hidden="true">${G}<span>Continue with Google</span></span><span class="agp-hit"></span>`;
+    const hit = slot.querySelector('.agp-hit');
+    const full = Math.round(slot.getBoundingClientRect().width || 320), width = Math.max(200, Math.min(400, full));
+    gis.renderButton(hit, { type: 'standard', theme: 'outline', size: 'large', text, shape: 'rectangular', logo_alignment: 'left', width });
+    // Google's button is at most 400 x 40 px: stretch it (invisibly) so it covers the whole pill.
+    hit.style.width = width + 'px'; hit.style.height = '40px';
+    hit.style.transform = `scale(${(full / width).toFixed(4)}, ${(slot.getBoundingClientRect().height / 40 || 1.3).toFixed(4)})`;
   },
 
   _loadGoogleScript() {

@@ -80,6 +80,56 @@ async function saveProductImage(buffer, mime, baseName) {
   return { url, thumbUrl, storage, bytes: main.length };
 }
 
+
+// ── Hero banner media (videos and pictures the owner uploads for the home page) ─────────────
+// Same place rules as product photos: Cloudflare R2 when configured, otherwise the local folder public/hero.
+const HERO_DIR = path.join(__dirname, '..', '..', '..', 'public', 'hero');
+const HERO_URL = '/public/hero';
+const HERO_PREFIX = 'hero';
+
+// Stores a file that is already on disk (videos are never held in memory). Returns its public URL.
+async function saveHeroFile(srcPath, ext, contentType) {
+  const name = `hero-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+  if (isR2()) {
+    const { PutObjectCommand } = require('@aws-sdk/client-s3');
+    const size = fs.statSync(srcPath).size;
+    await client().send(new PutObjectCommand({ Bucket: env().bucket, Key: `${HERO_PREFIX}/${name}`, Body: fs.createReadStream(srcPath), ContentLength: size,
+      ContentType: contentType, CacheControl: 'public, max-age=31536000, immutable' }));
+    return `${env().publicUrl}/${HERO_PREFIX}/${name}`;
+  }
+  fs.mkdirSync(HERO_DIR, { recursive: true });
+  fs.copyFileSync(srcPath, path.join(HERO_DIR, name));
+  return `${HERO_URL}/${name}`;
+}
+
+// Removes a file we stored (and ONLY ones we stored: files that shipped with the site, or links to other sites, are left alone).
+async function deleteHeroUrl(url) {
+  try {
+    const u = String(url || '');
+    if (u.startsWith(HERO_URL + '/')) {
+      const f = path.join(HERO_DIR, path.basename(u));
+      if (f.startsWith(HERO_DIR) && fs.existsSync(f)) fs.unlinkSync(f);
+      return true;
+    }
+    if (isR2() && isR2Url(u) && u.startsWith(`${env().publicUrl}/${HERO_PREFIX}/`)) {
+      const { DeleteObjectCommand } = require('@aws-sdk/client-s3');
+      await client().send(new DeleteObjectCommand({ Bucket: env().bucket, Key: u.slice(env().publicUrl.length + 1) }));
+      return true;
+    }
+  } catch (e) { console.warn('[storage] could not delete', url, e.message); }
+  return false;
+}
+
+// Optimises an uploaded hero picture (auto-rotate, max 1600px, WebP) and stores it. Animated GIFs are kept as they are.
+async function saveHeroImage(srcPath, mime) {
+  const tmpOut = srcPath + '.out';
+  try {
+    if (!sharp || mime === 'image/gif') return await saveHeroFile(srcPath, mime === 'image/gif' ? '.gif' : (EXT[mime] || '.jpg'), mime);
+    await sharp(srcPath, { failOn: 'none' }).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toFile(tmpOut);
+    return await saveHeroFile(tmpOut, '.webp', 'image/webp');
+  } finally { try { fs.unlinkSync(tmpOut); } catch (e) { /* none */ } }
+}
+
 async function status() {
   const miss = missingVars(); const e = env();
   return { mode: miss.length ? 'local' : 'r2', configured: !miss.length, missing: miss, bucket: e.bucket || null, publicUrl: e.publicUrl || null, optimiser: !!sharp };
@@ -103,4 +153,4 @@ async function testConnection() {
   }
 }
 
-module.exports = { LOCAL_DIR, LOCAL_URL, isR2, isR2Url, status, testConnection, saveProductImage, newBaseName, missingVars };
+module.exports = { HERO_DIR, HERO_URL, saveHeroFile, saveHeroImage, deleteHeroUrl, LOCAL_DIR, LOCAL_URL, isR2, isR2Url, status, testConnection, saveProductImage, newBaseName, missingVars };

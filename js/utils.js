@@ -161,6 +161,7 @@
         } catch (e) { resolve(false); }
       };
       img.onerror = () => resolve(false);
+      setTimeout(() => resolve(false), 2500);   // a slow or stalled photo must never hold the home banner back
       img.src = url;
     });
     cleanCache.set(url, p); return p;

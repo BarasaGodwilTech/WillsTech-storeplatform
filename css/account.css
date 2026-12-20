@@ -272,13 +272,22 @@
 /* Google sign-in block: sits above the email form (Google is the preferred route). Hidden until the server has a client ID. */
 .auth-google { display: block; margin-bottom: var(--space-md); }
 .auth-google[hidden] { display: none; }
-.auth-google-slot {
-  display: flex;
-  justify-content: center;
-  min-height: 44px;
-  transition: opacity 0.2s ease;
-}
+.auth-google-slot { min-height: 52px; transition: opacity 0.2s ease; }
 .auth-google-slot.is-busy { opacity: 0.5; pointer-events: none; }
+
+/* "Continue with Google": our own pill (same idea as X's sign-in). Google's real button sits invisibly on top of it, so the click is Google's. */
+.auth-google-pill { position: relative; width: 100%; height: 52px; border-radius: var(--radius-pill, 999px); }
+.agp-face {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px;
+  background: var(--bg-card, #fff); color: var(--text-primary, #1b1038); border: 1.5px solid var(--border-strong, #c6beda);
+  border-radius: inherit; font-family: var(--font-primary); font-size: 1rem; font-weight: 600; letter-spacing: 0.1px;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; pointer-events: none;
+}
+.agp-face svg { flex: none; }
+.agp-hit { position: absolute; left: 0; top: 0; overflow: hidden; opacity: 0.0001; cursor: pointer; transform-origin: 0 0; }
+.auth-google-pill:hover .agp-face { background: var(--bg-card-hover, #faf8fd); border-color: var(--text-muted, #5e5679); box-shadow: 0 2px 10px rgba(27, 16, 56, 0.1); }
+.auth-google-pill:focus-within .agp-face { outline: 3px solid color-mix(in srgb, var(--sun, #ff8a1f) 55%, transparent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .agp-face { transition: none; } }
 .auth-google-note {
   margin: 10px 0 0;
   text-align: center;

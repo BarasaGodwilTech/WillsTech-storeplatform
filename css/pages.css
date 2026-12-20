@@ -459,6 +459,12 @@ a.contact-card:hover { transform: translateY(-2px); border-color: var(--text-pri
 /* clean rounded video (no device frame) */
 .vid-card { position: relative; z-index: 2; height: 90%; aspect-ratio: 9 / 16; border-radius: 30px; overflow: hidden; background: #000; box-shadow: 0 30px 56px rgba(42, 18, 98, .24); }
 .vid-card video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Pictures and wide/square clips added in the admin banner manager */
+.img-card { position: relative; z-index: 2; height: 90%; aspect-ratio: 9 / 16; border-radius: 30px; overflow: hidden; background: #111; box-shadow: 0 30px 56px rgba(42, 18, 98, .24); }
+.img-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.img-card.is-square, .vid-card.is-square { aspect-ratio: 1 / 1; }
+.img-card.is-landscape, .vid-card.is-landscape { height: auto; width: min(100%, 560px); aspect-ratio: 16 / 10; }
+.hs-art-image { display: flex; align-items: center; justify-content: center; }
 
 /* story-style progress */
 .hero-bar { left: 48px; right: 48px; bottom: 26px; gap: 18px; }
@@ -494,7 +500,8 @@ a.contact-card:hover { transform: translateY(-2px); border-color: var(--text-pri
   .hero-bar { left: 20px; right: 20px; bottom: 20px; }
   .hero-now, #hero-pause { display: none; }
   .hero-segs { flex: 1; } .hero-arrows { margin-left: 0; }
-  .vid-card { height: 100%; max-height: 300px; }
+  .vid-card, .img-card { height: 100%; max-height: 300px; }
+  .img-card.is-landscape, .vid-card.is-landscape { height: auto; max-height: none; width: 100%; }
 }
 @media (max-width: 640px) { .bento-side { grid-template-columns: minmax(0, 1fr); } .tile { padding: 22px; } }
 

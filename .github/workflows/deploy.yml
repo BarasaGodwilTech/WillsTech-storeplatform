@@ -2,8 +2,57 @@ name: Deploy
 on:
   push:
     branches: [main]
+  pull_request:
+
+# One deploy at a time; a newer push waits instead of running over the top of an older one.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: wt, POSTGRES_PASSWORD: wt, POSTGRES_DB: wts }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U wt -d wts" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://wt:wt@localhost:5432/wts
+      DATABASE_SSL: 'false'
+      JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+      ADMIN_EMAIL: ci@example.com
+      ADMIN_PASSWORD: ci-Password-123
+      NODE_ENV: production
+      PORT: '4000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - run: npm ci
+        working-directory: backend
+      - name: Syntax check every server and browser script
+        run: |
+          find backend/src backend/server.js backend/cluster.js -name '*.js' -print0 | xargs -0 -n1 node --check
+          find js -name '*.js' ! -path 'js/auth/*' ! -name 'auth-init.js' ! -path 'js/account/*' -print0 | xargs -0 -n1 node --check
+      - name: Create tables and start the site
+        working-directory: backend
+        run: |
+          node scripts/prepare.js
+          node server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:4000/healthz && break; sleep 1; done
+      - name: Smoke test
+        working-directory: backend
+        run: npm run smoke
+      - name: Show server log if something failed
+        if: failure()
+        run: cat backend/server.log || true
+
   deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Deploy over SSH

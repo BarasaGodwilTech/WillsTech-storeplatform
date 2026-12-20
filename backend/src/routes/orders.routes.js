@@ -5,8 +5,14 @@ const { optionalAuth, requireAuth, requireAdmin } = require('../middleware/auth'
 const { rateLimit } = require('../middleware/rateLimit');
 const { getShopConfig, deliveryFor, evaluateCoupon } = require('../shopConfig');
 const { adjustStock } = require('../lib/stock');
+const catalog = require('../lib/catalog');
+const { createCache } = require('../lib/cache');
 
 const router = express.Router();
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A malformed id is simply "not found" (instead of a database error).
+router.param('id', (req, res, next, id) => (UUID_RE.test(id) ? next() : res.status(404).json({ error: 'Order not found' })));
+const countsCache = createCache({ ttlMs: 5000, max: 4 });   // the numbers on the admin filter buttons
 
 const PAYMENT_IDS = ['momo', 'airtel', 'cod', 'bank'];
 const PAY_STATUSES = ['unpaid', 'paid', 'refunded'];
@@ -163,6 +169,7 @@ router.post('/', requireAuth, async (req, res) => {
         clean(notes, 1000), orderNumber, delivery.zone.name, delivery.fee, discount, appliedCode, delivery.quote]);
     await addEvent(client, rows[0].id, 'pending', 'Order placed');
     await client.query('COMMIT'); began = false;
+    catalog.invalidate(); countsCache.clear();   // stock changed
     res.status(201).json({ order: toClientOrder(rows[0]), deliveryQuote: delivery.quote });
   } catch (err) {
     if (began && client) { try { await client.query('ROLLBACK'); } catch (e) { /* ignore */ } }
@@ -196,7 +203,7 @@ router.get('/track', rateLimit({ windowMs: 10 * 60 * 1000, max: 30, message: 'To
 // GET /api/orders/mine — the signed-in customer's order history.
 router.get('/mine', requireAuth, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC', [req.user.id]);
+    const { rows } = await pool.query('SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 200', [req.user.id]);
     res.json({ orders: rows.map((r) => toClientOrder(r)) });
   } catch (err) { res.status(500).json({ error: 'Could not load your orders' }); }
 });
@@ -204,26 +211,82 @@ router.get('/mine', requireAuth, async (req, res) => {
 // GET /api/orders/mine/:id — one of my orders, with its timeline.
 router.get('/mine/:id', requireAuth, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM orders WHERE id::text = $1 AND user_id = $2', [req.params.id, req.user.id]);
+    const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1::uuid AND user_id = $2', [req.params.id, req.user.id]);
     if (!rows.length) return res.status(404).json({ error: 'Order not found' });
     const { rows: events } = await pool.query('SELECT status, note, created_at FROM order_events WHERE order_id = $1 ORDER BY created_at ASC, id ASC', [rows[0].id]);
     res.json({ order: toClientOrder(rows[0]), events: events.map((e) => ({ status: e.status, note: e.note, at: e.created_at })) });
   } catch (err) { res.status(500).json({ error: 'Could not load that order' }); }
 });
 
-// GET /api/orders — admin: all orders (optionally ?status=).
+// ── Admin: paginated, filtered order list ───────────────────────────────────
+// GET /api/orders?filter=pending|confirmed|shipped|completed|cancelled|unscheduled|today|overdue|unpaid|all&q=&page=1&limit=50
+const FILTER_SQL = {
+  all: '', pending: `status = 'pending'`, confirmed: `status = 'confirmed'`, shipped: `status = 'shipped'`, completed: `status = 'completed'`, cancelled: `status = 'cancelled'`,
+  unscheduled: `status IN ('confirmed','shipped') AND delivery_date IS NULL`,
+  today: `status IN ('confirmed','shipped') AND delivery_date = CURRENT_DATE`,
+  overdue: `status IN ('confirmed','shipped') AND delivery_date < CURRENT_DATE`,
+  unpaid: `status = 'completed' AND payment_status = 'unpaid'`,
+};
+function orderWhere(query) {
+  const where = []; const params = [];
+  const f = FILTER_SQL[query.filter || query.status || 'all'];
+  if (f) where.push(f);
+  const q = String(query.q || '').trim().slice(0, 60);
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`; params.push(like);
+    const parts = [`order_number ILIKE $${params.length}`, `customer_name ILIKE $${params.length}`, `customer_email ILIKE $${params.length}`];
+    const d = digits(q); if (d.length >= 4) { params.push(`%${d}%`); parts.push(`regexp_replace(customer_phone, '\\D', '', 'g') LIKE $${params.length}`); }
+    where.push(`(${parts.join(' OR ')})`);
+  }
+  return { w: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+}
 router.get('/', requireAdmin, async (req, res) => {
   try {
-    const params = []; let where = '';
-    if (req.query.status) { params.push(req.query.status); where = 'WHERE status = $1'; }
-    const { rows } = await pool.query(`SELECT * FROM orders ${where} ORDER BY created_at DESC`, params);
-    res.json({ orders: rows.map((r) => toClientOrder(r, true)) });
-  } catch (err) { res.status(500).json({ error: 'Could not load orders' }); }
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.limit)) || 50));
+    const page = Math.max(1, Math.floor(Number(req.query.page)) || 1);
+    const { w, params } = orderWhere(req.query);
+    const [list, count, counts] = await Promise.all([
+      pool.query(`SELECT * FROM orders ${w} ORDER BY created_at DESC, id LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params),
+      pool.query(`SELECT count(*)::int AS n FROM orders ${w}`, params),
+      countsCache.get('counts', async () => (await pool.query(
+        `SELECT count(*)::int AS "all",
+                count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'confirmed')::int AS confirmed,
+                count(*) FILTER (WHERE status = 'shipped')::int AS shipped, count(*) FILTER (WHERE status = 'completed')::int AS completed,
+                count(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+                count(*) FILTER (WHERE ${FILTER_SQL.unscheduled})::int AS unscheduled, count(*) FILTER (WHERE ${FILTER_SQL.today})::int AS today,
+                count(*) FILTER (WHERE ${FILTER_SQL.overdue})::int AS overdue, count(*) FILTER (WHERE ${FILTER_SQL.unpaid})::int AS unpaid
+           FROM orders`)).rows[0]),
+    ]);
+    res.set('Cache-Control', 'no-store');
+    res.json({ orders: list.rows.map((r) => toClientOrder(r, true)), total: count.rows[0].n, page, limit, pages: Math.max(1, Math.ceil(count.rows[0].n / limit)), counts });
+  } catch (err) { console.error('[orders] admin list error:', err.message); res.status(500).json({ error: 'Could not load orders' }); }
+});
+
+// GET /api/orders/export?filter=&q= — CSV of every matching order, streamed in batches (safe for any number of orders).
+router.get('/export', requireAdmin, async (req, res) => {
+  try {
+    const cell = (v) => { v = String(v == null ? '' : v); return /["\n,\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    const { w, params } = orderWhere(req.query);
+    res.type('text/csv').set('Content-Disposition', `attachment; filename="orders-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.write('\uFEFFOrder,Date,Customer,Phone,Email,Zone,Address,Payment method,Payment status,Payment ref,Items,Subtotal,Delivery,Discount,Total,Status,Delivery date,Window,Rider\n');
+    let offset = 0;
+    for (;;) {
+      const { rows } = await pool.query(`SELECT * FROM orders ${w} ORDER BY created_at DESC, id LIMIT 500 OFFSET ${offset}`, params);
+      if (!rows.length) break;
+      res.write(rows.map((o) => { const a = o.shipping_address || {}; return [
+        o.order_number, new Date(o.created_at).toISOString(), o.customer_name, o.customer_phone, o.customer_email, o.delivery_zone,
+        [a.street, a.landmark].filter(Boolean).join(', '), o.payment_method, o.payment_status, o.payment_ref || '',
+        (o.items || []).map((i) => `${i.quantity || i.qty || 1}x ${i.name}`).join('; '), o.subtotal, o.delivery_fee, o.discount, o.total, o.status,
+        dateOnly(o.delivery_date) || '', o.delivery_window || '', o.rider_name || ''].map(cell).join(','); }).join('\n') + '\n');
+      offset += rows.length; if (rows.length < 500) break;
+    }
+    res.end();
+  } catch (err) { console.error('[orders] export error:', err.message); if (!res.headersSent) res.status(500).json({ error: 'Could not export orders' }); else res.end(); }
 });
 
 router.get('/:id', requireAdmin, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM orders WHERE id::text = $1', [req.params.id]);
+    const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1::uuid', [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Order not found' });
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) { res.status(500).json({ error: 'Could not load that order' }); }
@@ -236,7 +299,7 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     const { status, note, markPaid } = req.body || {};
     if (!STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}` });
     await client.query('BEGIN');
-    const { rows: cur } = await client.query('SELECT * FROM orders WHERE id::text = $1 FOR UPDATE', [req.params.id]);
+    const { rows: cur } = await client.query('SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE', [req.params.id]);
     if (!cur.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
     const before = cur[0];
     // Cancelling puts the stock back; reopening a cancelled order takes it out again.
@@ -251,6 +314,7 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     await addEvent(client, before.id, status, clean(note, 300));
     if (pay) await addEvent(client, before.id, 'update', 'Payment received. Thank you!');
     await client.query('COMMIT');
+    catalog.invalidate(); countsCache.clear();   // cancelling / reopening moves stock
     if (before.user_id && status !== before.status) notify(pool, before.user_id, orderNotice(rows[0], status));
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) {
@@ -271,7 +335,7 @@ router.patch('/:id/delivery', requireAdmin, async (req, res) => {
     const fee = b.fee === '' || b.fee == null ? null : Math.round(Number(b.fee));
     if (fee !== null && (!Number.isFinite(fee) || fee < 0 || fee > 5000000)) return res.status(400).json({ error: 'Enter a valid delivery fee' });
     await client.query('BEGIN');
-    const { rows: cur } = await client.query('SELECT * FROM orders WHERE id::text = $1 FOR UPDATE', [req.params.id]);
+    const { rows: cur } = await client.query('SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE', [req.params.id]);
     if (!cur.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
     const o = cur[0];
     const addr = { ...(o.shipping_address || {}) };
@@ -304,7 +368,7 @@ router.patch('/:id/payment', requireAdmin, async (req, res) => {
     if (!PAY_STATUSES.includes(b.status)) return res.status(400).json({ error: 'status must be unpaid, paid or refunded' });
     const { rows } = await pool.query(
       `UPDATE orders SET payment_status = $1, payment_ref = $2, paid_at = CASE WHEN $1 = 'paid' THEN COALESCE(paid_at, now()) ELSE NULL END, updated_at = now()
-        WHERE id::text = $3 RETURNING *`, [b.status, clean(b.ref, 80), req.params.id]);
+        WHERE id = $3::uuid RETURNING *`, [b.status, clean(b.ref, 80), req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Order not found' });
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) { res.status(500).json({ error: 'Could not update payment' }); }
@@ -313,7 +377,7 @@ router.patch('/:id/payment', requireAdmin, async (req, res) => {
 // PATCH /api/orders/:id/note — staff-only note, never shown to the customer.
 router.patch('/:id/note', requireAdmin, async (req, res) => {
   try {
-    const { rows } = await pool.query('UPDATE orders SET internal_note = $1 WHERE id::text = $2 RETURNING *', [clean(req.body && req.body.note, 2000), req.params.id]);
+    const { rows } = await pool.query('UPDATE orders SET internal_note = $1 WHERE id = $2::uuid RETURNING *', [clean(req.body && req.body.note, 2000), req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Order not found' });
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) { res.status(500).json({ error: 'Could not save note' }); }
@@ -325,7 +389,7 @@ router.patch('/:id/cancel', requireAuth, async (req, res) => {
   try {
     client = await pool.connect();
     await client.query('BEGIN');
-    const { rows } = await client.query('SELECT * FROM orders WHERE id::text = $1 FOR UPDATE', [req.params.id]);   // lock: a double click must not restock twice
+    const { rows } = await client.query('SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE', [req.params.id]);   // lock: a double click must not restock twice
     if (!rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
     if (rows[0].user_id !== req.user.id) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'This is not your order' }); }
     if (rows[0].status !== 'pending') { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Only orders we have not confirmed yet can be cancelled here. Please contact us for help with this one.' }); }
@@ -333,6 +397,7 @@ router.patch('/:id/cancel', requireAuth, async (req, res) => {
     const { rows: updated } = await client.query("UPDATE orders SET status = 'cancelled', updated_at = now() WHERE id = $1 RETURNING *", [rows[0].id]);
     await addEvent(client, rows[0].id, 'cancelled', 'Cancelled by customer');
     await client.query('COMMIT');
+    catalog.invalidate(); countsCache.clear();
     res.json({ order: toClientOrder(updated[0]) });
   } catch (err) {
     try { if (client) await client.query('ROLLBACK'); } catch (e) { /* ignore */ }

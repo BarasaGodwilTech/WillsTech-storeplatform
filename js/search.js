@@ -353,6 +353,13 @@ const Search = {
 
     // (history is saved only when the search is committed: Enter, a result click, View all, or a suggestion tap)
 
+    // A very large catalogue is not kept in the browser: ask the server (it searches everything, from memory).
+    if (Products.truncated && !Products.fromFallback) {
+      const my = (this._seq = (this._seq || 0) + 1), base = typeof window.API_BASE === 'string' ? window.API_BASE : '/api';
+      fetch(`${base}/products/suggest?q=${encodeURIComponent(query)}`).then((r) => r.json())
+        .then((d) => { if (my === this._seq) this._showMatches(query, d.products || []); }).catch(() => { if (my === this._seq) this._showMatches(query, []); });
+      return;
+    }
     const q = query.toLowerCase();
     const products = Products.allProducts || [];
     const matches = products
@@ -363,7 +370,10 @@ const Search = {
         (p.description && p.description.toLowerCase().includes(q))
       )
       .slice(0, 10);
+    this._showMatches(query, matches);
+  },
 
+  _showMatches(query, matches) {
     if (!matches.length) {
       this.results.innerHTML = `
         <div class="search-empty">

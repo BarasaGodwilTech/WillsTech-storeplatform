@@ -33,8 +33,8 @@
     if (e.target.closest('[data-clear]')) { C.ids = []; save(); return sync(); }
     if (e.target.closest('[data-open]')) open();
   }
-  function open() {
-    const list = C.ids.map(prod).filter(Boolean); if (list.length < 2) return;
+  async function open() {
+    const list = (await Promise.all(C.ids.map((id) => Products.getFull(id)))).filter(Boolean); if (list.length < 2) return;   // full records: the spec table is not in the list
     const keys = []; list.forEach((p) => Object.keys(p.specifications || {}).forEach((k) => { if (!keys.includes(k) && (p.specifications[k] !== '' && p.specifications[k] !== null)) keys.push(k); }));
     const row = (label, fn, cls) => `<tr class="${cls || ''}"><th scope="row">${label}</th>${list.map((p) => `<td>${fn(p)}</td>`).join('')}</tr>`;
     const m = createElement('div', 'wt-modal'); m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'Compare products');

@@ -38,8 +38,13 @@ const verify = isNeon || String(process.env.DATABASE_SSL_VERIFY).toLowerCase() =
 const pool = new Pool({
   connectionString,
   ssl: useSSL ? { rejectUnauthorized: verify } : false,
+  // Size the pool to what your database allows (Neon: use the "-pooler" connection string and 10–20 here).
   max: Number(process.env.DATABASE_POOL_MAX) || 10,
   idleTimeoutMillis: 30000,
+  // A runaway query or a forgotten open transaction must never hold the whole site hostage.
+  statement_timeout: Number(process.env.DATABASE_STATEMENT_TIMEOUT_MS) || 20000,
+  idle_in_transaction_session_timeout: 30000,
+  application_name: 'willstech-web',
   // Neon scales to zero when idle; the first connection after a pause can take a few seconds.
   connectionTimeoutMillis: 30000,
   keepAlive: true,
@@ -57,8 +62,15 @@ const isTransient = (e) => e && (
   /Connection terminated|timeout exceeded when trying to connect/i.test(e.message || '')
 );
 const rawQuery = pool.query.bind(pool);
+const SLOW_MS = Number(process.env.SLOW_QUERY_MS) || 500;
 pool.query = async (...args) => {
-  try { return await rawQuery(...args); } catch (e) {
+  const t0 = Date.now();
+  try {
+    const r = await rawQuery(...args);
+    const ms = Date.now() - t0;
+    if (ms >= SLOW_MS) console.warn(`[db] slow query (${ms} ms): ${String(args[0] && args[0].text || args[0]).replace(/\s+/g, ' ').slice(0, 160)}`);
+    return r;
+  } catch (e) {
     if (isTransient(e)) { await new Promise((r) => setTimeout(r, 400)); return rawQuery(...args); }
     throw e;
   }

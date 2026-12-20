@@ -15,6 +15,7 @@ const { issueCode } = require('../lib/emailVerify');
 
 const router = express.Router();
 router.use(requireAdmin);
+router.param('id', (req, res, next, id) => (/^[0-9a-f-]{36}$/i.test(id) ? next() : res.status(404).json({ error: 'Account not found' })));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cleanReason = (v) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, 200) || null);
@@ -35,14 +36,23 @@ function shape(r, ipCounts) {
 // GET /api/admin/users — everyone with an account (customers first; the owner account is included but protected).
 router.get('/users', async (req, res) => {
   try {
+    // Newest 3,000 by default; ?q= searches EVERYONE (name, email or phone), so older accounts can always be found.
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    const params = []; let where = '';
+    if (q) { params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`); where = `WHERE (u.name ILIKE $1 OR u.email ILIKE $1 OR u.phone ILIKE $1)`; }
     const { rows } = await pool.query(
       `SELECT u.id, u.name, u.email, u.phone, u.role, u.photo_url, u.google_id, (u.password_hash IS NOT NULL) AS has_password,
               u.email_verified, u.status, u.status_reason, u.status_changed_at, u.created_at, u.last_login_at, u.signup_ip,
               (SELECT COUNT(*)::int FROM orders o WHERE o.user_id = u.id) AS orders
-         FROM users u ORDER BY u.created_at DESC LIMIT 3000`);
+         FROM users u ${where} ORDER BY u.created_at DESC LIMIT 3000`, params);
+    // "Several sign-ups from one connection" is counted over all unverified accounts, not just the ones on screen.
+    const ips = [...new Set(rows.filter((r) => r.signup_ip && !r.email_verified).map((r) => r.signup_ip))];
     const ipCounts = new Map();
-    rows.forEach((r) => { if (r.signup_ip && !r.email_verified) ipCounts.set(r.signup_ip, (ipCounts.get(r.signup_ip) || 0) + 1); });
-    res.json({ users: rows.map((r) => shape(r, ipCounts)) });
+    if (ips.length) {
+      const c = await pool.query(`SELECT signup_ip, COUNT(*)::int AS n FROM users WHERE email_verified = false AND signup_ip = ANY($1) GROUP BY signup_ip`, [ips]);
+      c.rows.forEach((r) => ipCounts.set(r.signup_ip, r.n));
+    }
+    res.json({ users: rows.map((r) => shape(r, ipCounts)), truncated: rows.length >= 3000 });
   } catch (e) { console.error('[admin] users list:', e.message); res.status(500).json({ error: 'Could not load users' }); }
 });
 

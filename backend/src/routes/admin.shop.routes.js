@@ -3,6 +3,8 @@
 const express = require('express');
 const { pool } = require('../db');
 const { requireAdmin } = require('../middleware/auth');
+const catalog = require('../lib/catalog');
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const router = express.Router();
 router.use(requireAdmin);
@@ -30,10 +32,11 @@ router.get('/messages', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Could not load messages' }); }
 });
 router.patch('/messages/:id', async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Message not found' });
   const status = req.body && req.body.status;
   if (!['new', 'read', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new, read or done' });
   try {
-    const { rowCount } = await pool.query('UPDATE contact_messages SET status = $1 WHERE id::text = $2', [status, req.params.id]);
+    const { rowCount } = await pool.query('UPDATE contact_messages SET status = $1 WHERE id = $2::uuid', [status, req.params.id]);
     if (!rowCount) return res.status(404).json({ error: 'Message not found' });
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: 'Could not update message' }); }
@@ -137,8 +140,9 @@ router.get('/customers', async (req, res) => {
 
 // ── Order timeline ──────────────────────────────────────
 router.get('/orders/:id/events', async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return res.json({ events: [] });
   try {
-    const { rows } = await pool.query('SELECT status, note, created_at FROM order_events WHERE order_id::text = $1 ORDER BY created_at', [req.params.id]);
+    const { rows } = await pool.query('SELECT status, note, created_at FROM order_events WHERE order_id = $1::uuid ORDER BY created_at', [req.params.id]);
     res.json({ events: rows });
   } catch (e) { res.status(500).json({ error: 'Could not load timeline' }); }
 });
@@ -148,19 +152,54 @@ router.post('/products/bulk', async (req, res) => {
   try {
     const { ids, action } = req.body || {};
     if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'No products selected' });
-    const list = ids.map((i) => String(i));
-    if (action === 'delete') await pool.query('DELETE FROM products WHERE id::text = ANY($1)', [list]);
-    else if (action === 'hide' || action === 'show') await pool.query('UPDATE products SET status = $1, date_updated = now() WHERE id::text = ANY($2)', [action === 'hide' ? 'inactive' : 'active', list]);
-    else if (action === 'feature' || action === 'unfeature') await pool.query('UPDATE products SET featured = $1, date_updated = now() WHERE id::text = ANY($2)', [action === 'feature', list]);
+    const list = ids.map((i) => String(i)).filter((i) => /^\d{1,18}$/.test(i)).slice(0, 5000);
+    if (!list.length) return res.status(400).json({ error: 'No products selected' });
+    if (action === 'delete') await pool.query('DELETE FROM products WHERE id = ANY($1::bigint[])', [list]);
+    else if (action === 'hide' || action === 'show') await pool.query('UPDATE products SET status = $1, date_updated = now() WHERE id = ANY($2::bigint[])', [action === 'hide' ? 'inactive' : 'active', list]);
+    else if (action === 'feature' || action === 'unfeature') await pool.query('UPDATE products SET featured = $1, date_updated = now() WHERE id = ANY($2::bigint[])', [action === 'feature', list]);
     else if (action === 'category') {
       const cat = String((req.body && req.body.value) || '').trim().toLowerCase().slice(0, 60);
       if (!cat) return res.status(400).json({ error: 'Type the category name' });
-      await pool.query('UPDATE products SET category = $1, date_updated = now() WHERE id::text = ANY($2)', [cat, list]);
+      await pool.query('UPDATE products SET category = $1, date_updated = now() WHERE id = ANY($2::bigint[])', [cat, list]);
     }
-    else if (['in-stock', 'limited', 'out-of-stock', 'pre-order'].includes(action)) await pool.query('UPDATE products SET stock = $1, date_updated = now() WHERE id::text = ANY($2)', [action, list]);
+    else if (['in-stock', 'limited', 'out-of-stock', 'pre-order'].includes(action)) await pool.query('UPDATE products SET stock = $1, date_updated = now() WHERE id = ANY($2::bigint[])', [action, list]);
     else return res.status(400).json({ error: 'Unknown action' });
+    catalog.invalidate();
     res.json({ ok: true, count: list.length });
   } catch (e) { console.error('[admin] bulk:', e.message); res.status(500).json({ error: 'Bulk action failed' }); }
+});
+
+// ── Full backup (JSON) ──────────────────────────────────
+// Streams every table in batches, so it stays correct and light on memory however big the store grows.
+// (Users' password hashes and tokens are deliberately NOT included.)
+router.get('/backup', async (req, res) => {
+  try {
+    res.type('application/json').set('Content-Disposition', `attachment; filename="willstech-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+    res.write(`{"exportedAt":${JSON.stringify(new Date().toISOString())}`);
+    const table = async (name, sql, keyCol) => {
+      res.write(`,"${name}":[`);
+      let last = null, first = true;
+      for (;;) {
+        const { rows } = await pool.query(sql.replace('{AFTER}', last === null ? '' : `AND ${keyCol} > $1`).replace('{LIMIT}', 'ORDER BY ' + keyCol + ' LIMIT 1000'), last === null ? [] : [last]);
+        if (!rows.length) break;
+        res.write((first ? '' : ',') + rows.map((r) => JSON.stringify(r)).join(',')); first = false;
+        last = rows[rows.length - 1][keyCol];
+        if (rows.length < 1000) break;
+      }
+      res.write(']');
+    };
+    await table('products', 'SELECT * FROM products WHERE true {AFTER} {LIMIT}', 'id');
+    await table('orders', 'SELECT * FROM orders WHERE true {AFTER} {LIMIT}', 'id');
+    await table('order_events', 'SELECT * FROM order_events WHERE true {AFTER} {LIMIT}', 'id');
+    await table('reviews', 'SELECT * FROM reviews WHERE true {AFTER} {LIMIT}', 'id');
+    await table('coupons', 'SELECT * FROM coupons WHERE true {AFTER} {LIMIT}', 'code');
+    await table('subscribers', 'SELECT * FROM newsletter_subscribers WHERE true {AFTER} {LIMIT}', 'email');
+    await table('messages', 'SELECT * FROM contact_messages WHERE true {AFTER} {LIMIT}', 'id');
+    await table('hero_slides', 'SELECT * FROM hero_slides WHERE true {AFTER} {LIMIT}', 'id');
+    await table('settings', `SELECT * FROM site_settings WHERE key NOT LIKE 'migration:%' {AFTER} {LIMIT}`, 'key');
+    await table('users', 'SELECT id, name, email, phone, role, auth_provider, email_verified, status, created_at, last_login_at FROM users WHERE true {AFTER} {LIMIT}', 'id');
+    res.end('}');
+  } catch (e) { console.error('[admin] backup:', e.message); if (!res.headersSent) res.status(500).json({ error: 'Could not create the backup' }); else res.end(); }
 });
 
 module.exports = router;

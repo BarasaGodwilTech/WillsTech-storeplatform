@@ -3,7 +3,9 @@ const { pool } = require('../db');
 const { requireAuth, optionalAuth } = require('../middleware/auth');
 const { getShopConfig, getDeliveryTemplates, evaluateCoupon } = require('../shopConfig');
 const { recalcRating } = require('../lib/ratings');
+const catalog = require('../lib/catalog');
 
+const hero = require('../lib/hero');
 const router = express.Router();
 const clean = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -89,12 +91,19 @@ router.post('/reviews/:productId', requireAuth, async (req, res) => {
       [productId, req.user.id, u[0].name, rating, clean(req.body.title, 120), clean(req.body.body, 2000), bought.length > 0]);
     await recalcRating(client, productId);
     await client.query('COMMIT');
+    catalog.invalidate();   // the product's stars changed
     res.status(201).json({ ok: true });
   } catch (e) {
     try { if (client) await client.query('ROLLBACK'); } catch (x) { /* ignore */ }
     console.error('[reviews] error:', e.message);
     res.status(500).json({ error: 'Could not save your review' });
   } finally { if (client) client.release(); }
+});
+
+// GET /api/shop/hero — the slides visitors see in the home-page banner (hidden / out-of-date ones are left out).
+router.get('/hero', async (req, res) => {
+  try { res.set('Cache-Control', 'public, max-age=0, must-revalidate, s-maxage=20').json(await hero.publicSlides()); }
+  catch (e) { res.status(500).json({ error: 'Could not load the banner' }); }
 });
 
 module.exports = router;

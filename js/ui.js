@@ -18,7 +18,7 @@
   };
 
   // ── HeroSlider ─────────────────────────────────────────
-  const DURATION = 7000;
+  const DEFAULT_DURATION = 7000;
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // "Galaxy A17 5G -4GB RAM/ 128GB ROM Android 15 - Black" -> "Galaxy A17 5G"
@@ -74,15 +74,21 @@
   }
 
   function videoSlide(v) {
-    const hit = (window.Products ? Products.active() : []).find((p) => v.keywords.some((k) => p.name.toLowerCase().includes(k)));
+    const custom = !!v.hero;
+    const hit = custom ? null : (window.Products ? Products.active() : []).find((p) => v.keywords.some((k) => p.name.toLowerCase().includes(k)));
+    const cta = custom ? Media.cta(v) : null;
     const title = escapeHTML(v.title);
+    const blurb = custom ? escapeHTML(v.tagline || '') : `${escapeHTML(v.tagline)}. ${hit ? 'In stock now.' : 'Ask us for today\'s price and availability.'}`;
+    const primary = custom
+      ? `<a class="btn btn-dark btn-lg" href="${escapeHTML(cta.href)}"${/^https?:/i.test(cta.href) && !cta.href.startsWith(location.origin) ? ' rel="noopener"' : ''}><i class="fa-solid ${cta.icon}"></i> ${escapeHTML(cta.label)}</a>`
+      : `<a class="btn btn-dark btn-lg" href="${hit ? Products.href(hit) : Media.enquiryUrl(v)}"><i class="fa-solid ${hit ? 'fa-bag-shopping' : 'fa-paper-plane'}"></i> ${hit ? 'Shop now' : 'Enquire now'}</a>`;
     return `
       <div class="hs-copy">
-        <span class="hs-tag" style="--i:0"><i class="fa-brands fa-apple"></i>Spotlight</span>
+        <span class="hs-tag" style="--i:0"><i class="fa-${custom ? 'solid fa-clapperboard' : 'brands fa-apple'}"></i>${custom ? 'Featured' : 'Spotlight'}</span>
         <h2 class="hs-title${titleSize(v.title)}" style="--i:1">${title}</h2>
-        <p class="hs-blurb" style="--i:2">${escapeHTML(v.tagline)}. ${hit ? 'In stock now.' : 'Ask us for today\'s price and availability.'}</p>
+        ${blurb ? `<p class="hs-blurb" style="--i:2">${blurb}</p>` : ''}
         <div class="hs-actions" style="--i:4">
-          <a class="btn btn-dark btn-lg" href="${hit ? Products.href(hit) : Media.enquiryUrl(v)}"><i class="fa-solid ${hit ? 'fa-bag-shopping' : 'fa-paper-plane'}"></i> ${hit ? 'Shop now' : 'Enquire now'}</a>
+          ${primary}
           <button class="btn btn-secondary btn-lg" data-watch="${v.id}"><i class="fa-solid fa-play"></i> Watch with sound</button>
         </div>
         ${TRUST}
@@ -94,8 +100,28 @@
       </div>`;
   }
 
-  WT.HeroSlider = function (root, slides) {
+  // A picture slide the owner uploaded (for example a promotion or a festive offer).
+  function imageSlide(s, first) {
+    const href = s.ctaUrl ? (/^https?:/i.test(s.ctaUrl) ? s.ctaUrl : WT.page(s.ctaUrl)) : '';
+    const img = /^https?:/i.test(s.mediaUrl) ? s.mediaUrl : WT.root + String(s.mediaUrl).replace(/^\//, '');
+    const cls = s.orientation === 'landscape' ? ' is-landscape' : s.orientation === 'portrait' ? ' is-portrait' : ' is-square';
+    return `
+      <div class="hs-copy">
+        <span class="hs-tag" style="--i:0"><i class="fa-solid fa-tag"></i>Featured</span>
+        <h2 class="hs-title${titleSize(s.title)}" style="--i:1">${escapeHTML(s.title)}</h2>
+        ${s.tagline ? `<p class="hs-blurb" style="--i:2">${escapeHTML(s.tagline)}</p>` : ''}
+        ${href ? `<div class="hs-actions" style="--i:4"><a class="btn btn-dark btn-lg" href="${escapeHTML(href)}"${/^https?:/i.test(href) && !href.startsWith(location.origin) ? ' rel="noopener"' : ''}>${escapeHTML(s.ctaLabel || 'Learn more')} <i class="fa-solid fa-arrow-right"></i></a></div>` : ''}
+        ${TRUST}
+      </div>
+      <div class="hs-art hs-art-image">
+        <div class="hs-ring"><span class="hs-orbit"></span></div><div class="hs-disc"></div>
+        <div class="img-card${cls}"><img src="${escapeHTML(img)}" alt="${escapeHTML(s.title)}" decoding="async" ${first ? 'fetchpriority="high"' : 'loading="lazy"'}></div>
+      </div>`;
+  }
+
+  WT.HeroSlider = function (root, slides, opts) {
     if (!root || !slides.length) return;
+    const DURATION = (opts && opts.duration) || DEFAULT_DURATION;
     const n = slides.length;
     root.innerHTML = `
       <div class="hero-stage" id="hero-stage" tabindex="0" aria-live="off">
@@ -125,7 +151,7 @@
       segs.forEach((t, k) => { t.classList.toggle('is-active', k === idx); t.setAttribute('aria-selected', k === idx); t.querySelector('i').style.width = k < idx ? '100%' : '0'; });
       cur.textContent = String(idx + 1).padStart(2, '0'); nameEl.textContent = slides[idx].label; elapsed = 0;
       const v = el.querySelector('video'); if (v) Media.play(v);
-      const nv = els[(idx + 1) % n].querySelector('video'); if (nv && !nv.src) nv.src = nv.dataset.src;   // warm up the next clip
+      const nv = els[(idx + 1) % n].querySelector('video'); Media.warm(nv);   // warm up the next clip
     }
     function tick(now) {
       const dt = now - last; last = now;
@@ -138,7 +164,7 @@
     pb.addEventListener('click', () => { userPaused = !userPaused; pb.innerHTML = `<i class="fa-solid ${userPaused ? 'fa-play' : 'fa-pause'}"></i>`; pb.setAttribute('aria-label', userPaused ? 'Play slideshow' : 'Pause slideshow'); });
     segs.forEach((t) => t.addEventListener('click', () => go(+t.dataset.go)));
     stage.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') go(idx + 1, 1); else if (e.key === 'ArrowLeft') go(idx - 1, -1); });
-    root.addEventListener('click', (e) => { const w = e.target.closest('[data-watch]'); if (w) Media.openPlayer(w.dataset.watch); });
+    root.addEventListener('click', (e) => { const w = e.target.closest('[data-watch]'); if (w) { const clip = Media.get(w.dataset.watch); Media.openPlayer(w.dataset.watch, clip && clip.hero ? [clip] : undefined); } });
     stage.addEventListener('mouseenter', () => { paused = true; }); stage.addEventListener('mouseleave', () => { paused = false; });
     stage.addEventListener('focusin', () => { paused = true; }); stage.addEventListener('focusout', () => { paused = false; });
     let sx = 0, sy = 0, down = false;
@@ -148,5 +174,5 @@
     new IntersectionObserver((en) => en.forEach((x) => { paused = !x.isIntersecting; const v = els[idx] && els[idx].querySelector('video'); if (v) (x.isIntersecting ? Media.play(v) : Media.pause(v)); }), { threshold: 0.2 }).observe(root);
     go(0, 1); last = performance.now(); requestAnimationFrame(tick);
   };
-  WT.heroSlides = { productSlide, videoSlide };
+  WT.heroSlides = { productSlide, videoSlide, imageSlide };
 })();

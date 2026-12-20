@@ -1,8 +1,12 @@
 .git
+.github
 backend/node_modules
 node_modules
 *.log
 .env
-
+backend/.env
 data/images
 firestore.rules
+public/hero
+uitest
+deploy

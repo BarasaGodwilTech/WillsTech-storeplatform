@@ -62,12 +62,31 @@ const Products = {
     finally { this._refreshing = false; }
   },
 
+  // The list the browser downloads carries short descriptions and no spec table (so it stays small however many products there
+  // are). The product page and the compare view ask for the complete record of the products they actually show.
+  _full: {},
+  async getFull(id) {
+    const key = String(id), slim = this.getProductById(key);
+    if (this._full[key]) return this._full[key];
+    if (this.fromFallback) return slim || null;          // the offline copy already holds complete records
+    try {
+      const base = typeof window.API_BASE === 'string' ? window.API_BASE : '/api';
+      const res = await fetch(`${base}/products/${encodeURIComponent(key)}`);
+      if (res.ok) { const d = await res.json(); if (d && d.product) return (this._full[key] = d.product); }
+      if (res.status === 404) return null;
+    } catch (e) { /* offline: fall back to the short record below */ }
+    return slim || null;
+  },
+
   async loadProducts() {
     this.fromFallback = false;
     try {
       const base = typeof window.API_BASE === 'string' ? window.API_BASE : '/api';
       const res = await fetch(`${base}/products`, { cache: 'no-cache' });   // always ask the server first (a quick 304 when unchanged)
-      if (res.ok) { const data = await res.json(); if (Array.isArray(data.products)) { this.version = data.version || res.headers.get('X-Catalog-Version') || null; return data.products; } }
+      if (res.ok) { const data = await res.json(); if (Array.isArray(data.products)) { this.version = data.version || res.headers.get('X-Catalog-Version') || null; this.truncated = !!data.truncated; this.total = data.total || data.products.length;
+        this._facets = null;
+        if (this.truncated) { try { const f = await (await fetch(`${base}/products/facets`)).json(); if (f && f.categories) this._facets = f; } catch (e) { /* counts fall back to what is loaded */ } }
+        return data.products; } }
     } catch (e) { /* handled below */ }
     console.warn('[Products] Live catalogue unavailable, using data/site-config.json');
     this.fromFallback = true;
@@ -82,6 +101,7 @@ const Products = {
   getProductById(id) { return this.allProducts.find((p) => String(p.id) === String(id)); },
   filterByCategory(category, source) { const pool = source || this.allProducts; return pool.filter((p) => p.category && p.category.toLowerCase() === String(category).toLowerCase()); },
   categories() {
+    if (this._facets) return this._facets.categories;     // very large catalogue: counts come from the server
     const map = new Map();
     this.active().forEach((p) => { if (p.category) map.set(p.category, (map.get(p.category) || 0) + 1); });
     return [...map.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
@@ -105,6 +125,7 @@ const Products = {
     return MAP[w] || (w ? w.charAt(0).toUpperCase() + w.slice(1) : '');
   },
   brands() {
+    if (this._facets) return this._facets.brands;
     const m = new Map(); this.active().forEach((p) => { const b = this.brand(p); if (b) m.set(b, (m.get(b) || 0) + 1); });
     return [...m.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   },

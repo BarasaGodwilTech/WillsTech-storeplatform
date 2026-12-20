@@ -22,16 +22,48 @@
   });
 
   // ── Hero ───────────────────────────────────────────────
-  async function buildHero(P) {
+  // The banner is managed in the admin panel (Admin → Home banner). If that list cannot be loaded, the original
+  // built-in sequence (product, video, product, video, product) is shown, so the home page never ends up empty.
+  async function loadHeroConfig() {
+    try { const c = await apiFetch('/shop/hero'); return c && Array.isArray(c.slides) ? c : null; } catch (e) { return null; }
+  }
+  async function pickProducts(P, count, skipIds) {
     const pinned = (SITE.heroProductIds || []).map((id) => Products.getProductById(id)).filter(Boolean);
     const score = (p) => (Products.discountPct(p) >= 20 ? 100 : 0) + ((p.badges || []).includes('bestseller') ? 40 : 0) + (p.rating || 0) * 4 + Math.log(2 + (p.reviewCount || 0)) + (p.stock === 'in-stock' ? 10 : 0);
-    const ranked = pinned.length ? pinned : [...P].filter((p) => (p.images || []).length && !Products.isOut(p)).sort((a, b) => score(b) - score(a));
+    const ranked = (pinned.length ? pinned : [...P].filter((p) => (p.images || []).length && !Products.isOut(p)).sort((a, b) => score(b) - score(a))).filter((p) => !skipIds.has(String(p.id)));
     const probe = ranked.slice(0, 14);
     const clean = await Promise.all(probe.map((p) => WT.isCleanImage(WT.img(p.images[0]))));   // prefer clean studio shots
     const picks = [], seen = new Set();
-    probe.forEach((p, i) => { const key = p.name.split(' ').slice(0, 2).join(' ').toLowerCase(); if (clean[i] && picks.length < 3 && !seen.has(key)) { picks.push(p); seen.add(key); } });
-    probe.forEach((p) => { if (picks.length < 3 && !picks.includes(p)) picks.push(p); });
+    probe.forEach((p, i) => { const key = p.name.split(' ').slice(0, 2).join(' ').toLowerCase(); if (clean[i] && picks.length < count && !seen.has(key)) { picks.push(p); seen.add(key); } });
+    probe.forEach((p) => { if (picks.length < count && !picks.includes(p)) picks.push(p); });
+    return picks;
+  }
+  async function buildHero(P) {
     const S = WT.heroSlides, slides = [];
+    const cfg = await loadHeroConfig();
+    const productSlide = (p, n) => ({ kind: 'product', tint: slides.length % 5, label: shortLabel(p), html: S.productSlide(p, n) });
+    if (cfg && cfg.slides.length) {
+      // Slots the owner left on "pick the best product for me" are filled automatically; pinned products are never repeated there.
+      const pinnedIds = new Set(cfg.slides.filter((s) => s.kind === 'product' && s.productId).map((s) => String(s.productId)));
+      const autoCount = cfg.slides.filter((s) => s.kind === 'product' && !s.productId).length;
+      const auto = autoCount ? await pickProducts(P, autoCount, pinnedIds) : [];
+      let a = 0, n = 0;
+      cfg.slides.forEach((s) => {
+        if (s.kind === 'product') {
+          const p = s.productId ? Products.getProductById(s.productId) : auto[a++];
+          if (p) slides.push(productSlide(p, n++));
+        } else if (s.kind === 'video' && s.mediaUrl) {
+          const clip = Media.addHero(s); slides.push({ kind: 'video', tint: slides.length % 5, label: clip.title, html: S.videoSlide(clip) });
+        } else if (s.kind === 'image' && s.mediaUrl) {
+          slides.push({ kind: 'image', tint: slides.length % 5, label: s.title, html: S.imageSlide(s, slides.length === 0) });
+        }
+      });
+      if (!slides.length) (await pickProducts(P, 3, new Set())).forEach((p, i) => slides.push(productSlide(p, i)));   // everything hidden: show the best products
+      if (!slides.length) { $('hero').innerHTML = ''; return; }
+      return WT.HeroSlider($('hero'), slides, { duration: ((cfg.settings && cfg.settings.durationSec) || 7) * 1000 });
+    }
+    // Fallback (banner list unavailable): the original sequence.
+    const picks = await pickProducts(P, 3, new Set());
     const v17 = Media.get('iphone-17-pro'), vIpad = Media.get('ipad-colors');
     if (picks[0]) slides.push({ kind: 'product', tint: 0, label: shortLabel(picks[0]), html: S.productSlide(picks[0], 0) });
     if (v17) slides.push({ kind: 'video', tint: 1, label: v17.title, html: S.videoSlide(v17) });

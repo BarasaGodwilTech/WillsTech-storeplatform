@@ -10,6 +10,9 @@ const storage = require('../lib/storage');
 const imageMigration = require('../lib/imageMigration');
 const { DEFAULTS, DEFAULT_TEMPLATES, getShopConfig, getDeliveryTemplates, clearStoreCache, getStoreForAdmin, setting } = require('../shopConfig');
 
+const catalog = require('../lib/catalog');
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const router = express.Router();
 router.use(requireAdmin);
 
@@ -42,6 +45,7 @@ router.post('/categories/rename', async (req, res) => {
     const to = String(req.body && req.body.to || '').trim().toLowerCase().slice(0, 60);
     if (!from || !to) return res.status(400).json({ error: 'Choose a category and a new name' });
     const r = await pool.query('UPDATE products SET category = $1, date_updated = now() WHERE category = $2', [to, from]);
+    catalog.invalidate();
     res.json({ ok: true, updated: r.rowCount });
   } catch (e) { res.status(500).json({ error: 'Could not rename category' }); }
 });
@@ -56,9 +60,11 @@ router.get('/reviews', async (req, res) => {
 });
 router.delete('/reviews/:id', async (req, res) => {
   try {
-    const { rows } = await pool.query('DELETE FROM reviews WHERE id::text = $1 RETURNING product_id', [req.params.id]);
+    if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Review not found' });
+    const { rows } = await pool.query('DELETE FROM reviews WHERE id = $1::uuid RETURNING product_id', [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Review not found' });
     await recalcRating(pool, rows[0].product_id);
+    catalog.invalidate();
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: 'Could not delete review' }); }
 });
@@ -67,6 +73,7 @@ router.post('/reviews/clear-all', async (req, res) => {
     if (!(req.body && req.body.confirm === 'CLEAR')) return res.status(400).json({ error: 'Please confirm' });
     const r = await pool.query('DELETE FROM reviews');
     await recalcAll(pool);
+    catalog.invalidate();
     res.json({ ok: true, deleted: r.rowCount });
   } catch (e) { res.status(500).json({ error: 'Could not clear reviews' }); }
 });

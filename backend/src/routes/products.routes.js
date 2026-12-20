@@ -4,29 +4,20 @@ const { optionalAuth, requireAdmin } = require('../middleware/auth');
 const { nextSku } = require('../lib/sku');
 const { normalizeVideos } = require('../lib/video');
 const { deriveStock } = require('../lib/stock');
+const catalog = require('../lib/catalog');
 
 const seo = require('../lib/seo');
 
 const router = express.Router();
 
-function toClientProduct(row, admin) {
-  const p = {
-    id: Number(row.id), name: row.name, sku: row.sku, brand: row.brand || '', category: row.category,
-    description: row.description, shortDescription: row.short_description || '',
-    price: Number(row.price), originalPrice: row.original_price !== null ? Number(row.original_price) : null,
-    images: row.images || [], videos: row.videos || [], stock: row.stock, leadTime: row.lead_time || '',
-    rating: row.rating !== null ? Number(row.rating) : 0, reviewCount: row.review_count || 0,
-    badges: row.badges || [], features: row.features || [], specifications: row.specifications || {},
-    featured: row.featured, status: row.status, dateAdded: row.date_added, dateUpdated: row.date_updated,
-  };
-  if (admin) { p.stockQty = row.stock_qty === null || row.stock_qty === undefined ? null : Number(row.stock_qty); p.legacySku = row.legacy_sku || ''; }
-  return p;
-}
+// One shape for a product everywhere (see lib/catalog.js). `admin` adds the stock quantity and the old SKU.
+const toClientProduct = (row, admin) => catalog.toClient(row, { admin: !!admin });
+const bad = (m, status = 400) => { const e = new Error(m); e.status = status; throw e; };
+const likeEscape = (s) => String(s).replace(/[\\%_]/g, '\\$&');
 
 // Validates and tidies what the admin form sends. Throws an Error with .status 400 for anything the admin can fix.
 function clean(body) {
   const b = body || {};
-  const bad = (m) => { const e = new Error(m); e.status = 400; throw e; };
   const name = String(b.name || '').replace(/\s+/g, ' ').trim();
   if (name.length < 3) bad('Please give the product a name (at least 3 characters).');
   if (name.length > 200) bad('The product name is too long (200 characters max).');
@@ -59,41 +50,137 @@ function clean(body) {
   };
 }
 
-// GET /api/products — public list. Admins can pass ?all=1 to include hidden products.
-router.get('/', optionalAuth, async (req, res) => {
+// ── Public catalogue ────────────────────────────────────────────────────────
+// GET /api/products — the storefront's copy of the catalogue. Served from memory, compressed, with an ETag, so a returning
+// visitor usually receives an empty "304 Not Modified". Descriptions are shortened and specs left out: product pages and
+// the compare view ask for the full details of the one product they need (GET /api/products/:id).
+router.get('/', async (req, res, next) => {
+  if (req.query.all === '1') return next();           // admin view, handled below
   try {
-    const isAdmin = req.user && req.user.role === 'admin';
-    const showAll = isAdmin && req.query.all === '1';
-    const clauses = []; const params = [];
-    if (!showAll) clauses.push(`status = 'active'`);
-    if (req.query.category) { params.push(req.query.category); clauses.push(`category = $${params.length}`); }
-    if (req.query.featured === '1') clauses.push('featured = true');
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const { rows } = await pool.query(`SELECT * FROM products ${where} ORDER BY date_added DESC`, params);
-    // 'no-cache' = the browser may keep a copy but must ask the server first (a cheap 304 when nothing changed).
-    // Before, returning visitors could be handed a copy up to 5 minutes old without being asked to check.
-    res.set('Cache-Control', isAdmin ? 'no-store' : 'no-cache');
-    // Catalogue version: changes whenever any product is added, edited, hidden or removed. The storefront stores it with its
-    // saved copy, so a returning visitor's old copy is recognised as out of date and replaced.
-    const stamp = rows.reduce((m, r) => Math.max(m, new Date(r.date_updated || r.date_added || 0).getTime() || 0), 0);
-    const reviews = rows.reduce((n, r) => n + (Number(r.review_count) || 0), 0);   // new reviews change ratings without touching date_updated
-    const version = `${stamp.toString(36)}-${rows.length}-${reviews}`;
-    res.set('X-Catalog-Version', version);
-    res.json({ version, products: rows.map((r) => toClientProduct(r, showAll)) });
+    if (!req.query.category && req.query.featured !== '1') return await catalog.sendList(req, res);
+    // Legacy filters: answer from the same in-memory catalogue.
+    const b = await catalog.get();
+    let list = b.items;
+    if (req.query.category) list = list.filter((p) => p.category === String(req.query.category));
+    if (req.query.featured === '1') list = list.filter((p) => p.featured);
+    res.set('Cache-Control', 'no-cache');
+    res.json({ version: b.version, slim: true, products: list });
   } catch (err) { console.error('[products] list error:', err.message); res.status(500).json({ error: 'Could not load products' }); }
+}, optionalAuth, async (req, res) => {
+  // GET /api/products?all=1 (admin): kept for older admin screens. Capped, and without the heavy text fields.
+  try {
+    if (!(req.user && req.user.role === 'admin')) return res.status(403).json({ error: 'Admin access required' });
+    const { rows } = await pool.query(
+      `SELECT id, name, sku, brand, category, left(description, 300) AS description, short_description, price, original_price, images, videos, stock, stock_qty,
+              lead_time, rating, review_count, badges, features, featured, status, date_added, date_updated, legacy_sku
+         FROM products ORDER BY date_added DESC, id DESC LIMIT 1000`);
+    res.set('Cache-Control', 'no-store');
+    res.json({ products: rows.map((r) => toClientProduct(r, true)), truncated: rows.length >= 1000 });
+  } catch (err) { console.error('[products] admin list error:', err.message); res.status(500).json({ error: 'Could not load products' }); }
 });
 
-router.get('/:id', optionalAuth, async (req, res) => {
+// Server-side search/filter/paging. The shop page and the search box use these when the catalogue is too big to ship to the browser.
+router.get('/query', async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM products WHERE id::text = $1', [req.params.id]);
-    const isAdmin = req.user && req.user.role === 'admin';
-    if (!rows.length || (rows[0].status !== 'active' && !isAdmin)) return res.status(404).json({ error: 'Product not found' });
-    res.json({ product: toClientProduct(rows[0], isAdmin) });
+    const b = await catalog.get();
+    const q = req.query;
+    const out = catalog.query(b, {
+      q: String(q.q || '').slice(0, 80), category: q.category, collection: q.filter, sort: q.sort, min: q.min, max: q.max,
+      instock: q.stock === '1', brands: String(q.brand || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 20),
+      offset: q.offset, limit: q.limit,
+    });
+    res.set('Cache-Control', 'public, max-age=15');
+    res.json({ version: b.version, ...out });
+  } catch (err) { console.error('[products] query error:', err.message); res.status(500).json({ error: 'Could not search products' }); }
+});
+router.get('/suggest', async (req, res) => {
+  try {
+    const b = await catalog.get();
+    res.set('Cache-Control', 'public, max-age=15');
+    res.json({ products: catalog.suggest(b, String(req.query.q || '').slice(0, 80), 10) });
+  } catch (err) { res.status(500).json({ error: 'Could not search products' }); }
+});
+router.get('/facets', async (req, res) => {
+  try {
+    const b = await catalog.get();
+    res.set('Cache-Control', 'public, max-age=15');
+    res.json({ version: b.version, total: b.total, ...b.facets });
+  } catch (err) { res.status(500).json({ error: 'Could not load filters' }); }
+});
+
+// ── Admin: paginated product table ──────────────────────────────────────────
+// GET /api/products/admin/list?page=1&limit=50&q=&category=&stock=low|in-stock|…&vis=active|inactive
+router.get('/admin/list', requireAdmin, async (req, res) => {
+  try {
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.limit)) || 50));
+    const page = Math.max(1, Math.floor(Number(req.query.page)) || 1);
+    const where = []; const params = [];
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    if (q) { params.push(`%${likeEscape(q)}%`); where.push(`(name ILIKE $${params.length} OR sku ILIKE $${params.length} OR brand ILIKE $${params.length})`); }
+    if (req.query.category && req.query.category !== 'all') { params.push(String(req.query.category)); where.push(`category = $${params.length}`); }
+    const stock = String(req.query.stock || 'all');
+    if (stock === 'low') where.push(`stock IN ('limited','out-of-stock')`);
+    else if (['in-stock', 'limited', 'out-of-stock', 'pre-order'].includes(stock)) { params.push(stock); where.push(`stock = $${params.length}`); }
+    if (req.query.vis === 'active') where.push(`status = 'active'`); else if (req.query.vis === 'inactive') where.push(`status <> 'active'`);
+    const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const [list, count, totals, cats] = await Promise.all([
+      pool.query(
+        `SELECT id, name, sku, brand, category, price, original_price, images->0 AS cover, stock, stock_qty, status, featured, rating, review_count, date_updated
+           FROM products ${w} ORDER BY date_added DESC, id DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params),
+      pool.query(`SELECT count(*)::int AS n FROM products ${w}`, params),
+      pool.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE status <> 'active')::int AS hidden, count(*) FILTER (WHERE stock IN ('limited','out-of-stock'))::int AS low FROM products`),
+      pool.query(`SELECT category FROM products WHERE category IS NOT NULL AND category <> '' GROUP BY category ORDER BY category`),
+    ]);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      products: list.rows.map((r) => ({
+        id: Number(r.id), name: r.name, sku: r.sku, brand: r.brand || '', category: r.category, price: Number(r.price),
+        originalPrice: r.original_price !== null ? Number(r.original_price) : null, images: r.cover ? [r.cover] : [], stock: r.stock,
+        stockQty: r.stock_qty === null ? null : Number(r.stock_qty), status: r.status, featured: r.featured,
+      })),
+      total: count.rows[0].n, page, pages: Math.max(1, Math.ceil(count.rows[0].n / limit)), limit,
+      counts: totals.rows[0], categories: cats.rows.map((r) => r.category),
+    });
+  } catch (err) { console.error('[products] admin list error:', err.message); res.status(500).json({ error: 'Could not load products' }); }
+});
+
+// GET /api/products/admin/export — every product as CSV, streamed in batches so it works for any catalogue size.
+router.get('/admin/export', requireAdmin, async (req, res) => {
+  try {
+    const cell = (v) => { v = String(v == null ? '' : v); return /["\n,\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    res.type('text/csv').set('Content-Disposition', `attachment; filename="products-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.write('\uFEFFid,name,sku,brand,category,price,original_price,stock,stock_qty,status,featured,description,image\n');
+    let last = 0;
+    for (;;) {
+      const { rows } = await pool.query(
+        `SELECT id, name, sku, brand, category, price, original_price, stock, stock_qty, status, featured, description, images->>0 AS image
+           FROM products WHERE id > $1 ORDER BY id LIMIT 500`, [last]);
+      if (!rows.length) break;
+      res.write(rows.map((r) => [r.id, r.name, r.sku, r.brand, r.category, r.price, r.original_price == null ? '' : r.original_price, r.stock, r.stock_qty == null ? '' : r.stock_qty, r.status, r.featured, r.description, r.image].map(cell).join(',')).join('\n') + '\n');
+      last = Number(rows[rows.length - 1].id);
+    }
+    res.end();
+  } catch (err) { console.error('[products] export error:', err.message); if (!res.headersSent) res.status(500).json({ error: 'Could not export products' }); else res.end(); }
+});
+
+// ── One product ─────────────────────────────────────────────────────────────
+// Visible products are public (cached for a few seconds). Hidden ones are only returned to the admin.
+router.get('/:id', async (req, res) => {
+  try {
+    if (!catalog.isId(req.params.id)) return res.status(404).json({ error: 'Product not found' });
+    const row = await catalog.getProductRow(req.params.id);
+    if (row && row.status === 'active') return res.json({ product: toClientProduct(row, false) });
+    optionalAuth(req, res, () => {
+      if (!row || !(req.user && req.user.role === 'admin')) return res.status(404).json({ error: 'Product not found' });
+      pool.query('SELECT * FROM products WHERE id = $1::bigint', [req.params.id])
+        .then(({ rows }) => res.json({ product: toClientProduct(rows[0], true) }))
+        .catch(() => res.status(500).json({ error: 'Could not load product' }));
+    });
   } catch (err) { res.status(500).json({ error: 'Could not load product' }); }
 });
 
 async function skuTaken(sku, exceptId) {
-  const { rows } = await pool.query('SELECT 1 FROM products WHERE sku = $1 AND ($2::text IS NULL OR id::text <> $2) LIMIT 1', [sku, exceptId ? String(exceptId) : null]);
+  const { rows } = await pool.query('SELECT 1 FROM products WHERE sku = $1 AND ($2::bigint IS NULL OR id <> $2::bigint) LIMIT 1', [sku, exceptId && catalog.isId(exceptId) ? String(exceptId) : null]);
   return rows.length > 0;
 }
 
@@ -109,6 +196,7 @@ router.post('/', requireAdmin, async (req, res) => {
     const sku = p.sku || await nextSku(pool, p.category);
     const { rows } = await pool.query(`INSERT INTO products (id, ${COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
       [Number(req.body.id) || Date.now(), ...vals(p, sku)]);
+    catalog.invalidate();
     seo.notifyProduct(rows[0]);   // tell Bing/IndexNow about the new page
     res.status(201).json({ product: toClientProduct(rows[0], true) });
   } catch (err) {
@@ -120,15 +208,17 @@ router.post('/', requireAdmin, async (req, res) => {
 // Ratings are NOT editable here: they are calculated from real customer reviews.
 router.put('/:id', requireAdmin, async (req, res) => {
   try {
+    if (!catalog.isId(req.params.id)) return res.status(404).json({ error: 'Product not found' });
     const p = clean(req.body);
     if (p.sku && await skuTaken(p.sku, req.params.id)) return res.status(409).json({ error: `The SKU ${p.sku} is already used by another product.` });
-    const cur = await pool.query('SELECT sku FROM products WHERE id::text = $1', [req.params.id]);
+    const cur = await pool.query('SELECT sku FROM products WHERE id = $1::bigint', [req.params.id]);
     if (!cur.rows.length) return res.status(404).json({ error: 'Product not found' });
     const sku = p.sku || cur.rows[0].sku || await nextSku(pool, p.category);
     const { rows } = await pool.query(
       `UPDATE products SET name=$1, sku=$2, brand=$3, category=$4, description=$5, short_description=$6, price=$7, original_price=$8,
          images=$9, videos=$10, stock=$11, stock_qty=$12, lead_time=$13, badges=$14, features=$15, specifications=$16,
-         featured=$17, status=$18, date_updated=now() WHERE id::text = $19 RETURNING *`, [...vals(p, sku), req.params.id]);
+         featured=$17, status=$18, date_updated=now() WHERE id = $19::bigint RETURNING *`, [...vals(p, sku), req.params.id]);
+    catalog.invalidate();
     seo.notifyProduct(rows[0]);
     res.json({ product: toClientProduct(rows[0], true) });
   } catch (err) {
@@ -140,7 +230,8 @@ router.put('/:id', requireAdmin, async (req, res) => {
 // Copy a product (starts hidden, with a fresh SKU).
 router.post('/:id/duplicate', requireAdmin, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM products WHERE id::text = $1', [req.params.id]);
+    if (!catalog.isId(req.params.id)) return res.status(404).json({ error: 'Product not found' });
+    const { rows } = await pool.query('SELECT * FROM products WHERE id = $1::bigint', [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Product not found' });
     const o = rows[0]; const sku = await nextSku(pool, o.category);
     const ins = await pool.query(
@@ -148,15 +239,18 @@ router.post('/:id/duplicate', requireAdmin, async (req, res) => {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'inactive') RETURNING *`,
       [Date.now(), `${o.name} (copy)`.slice(0, 200), sku, o.brand, o.category, o.description, o.short_description, o.price, o.original_price,
         JSON.stringify(o.images || []), JSON.stringify(o.videos || []), o.stock, o.stock_qty, o.lead_time, JSON.stringify(o.badges || []), JSON.stringify(o.features || []), JSON.stringify(o.specifications || {})]);
+    catalog.invalidate();
     res.status(201).json({ product: toClientProduct(ins.rows[0], true) });
   } catch (err) { console.error('[products] duplicate error:', err.message); res.status(500).json({ error: 'Could not duplicate product' }); }
 });
 
 router.patch('/:id/status', requireAdmin, async (req, res) => {
   try {
+    if (!catalog.isId(req.params.id)) return res.status(404).json({ error: 'Product not found' });
     const status = req.body && req.body.status === 'inactive' ? 'inactive' : 'active';
-    const { rows } = await pool.query('UPDATE products SET status = $1, date_updated = now() WHERE id::text = $2 RETURNING *', [status, req.params.id]);
+    const { rows } = await pool.query('UPDATE products SET status = $1, date_updated = now() WHERE id = $2::bigint RETURNING *', [status, req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Product not found' });
+    catalog.invalidate();
     seo.notifyProduct(rows[0]);
     res.json({ product: toClientProduct(rows[0], true) });
   } catch (err) { res.status(500).json({ error: 'Could not update product status' }); }
@@ -164,8 +258,10 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
 
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
-    const { rowCount } = await pool.query('DELETE FROM products WHERE id::text = $1', [req.params.id]);
+    if (!catalog.isId(req.params.id)) return res.status(404).json({ error: 'Product not found' });
+    const { rowCount } = await pool.query('DELETE FROM products WHERE id = $1::bigint', [req.params.id]);
     if (!rowCount) return res.status(404).json({ error: 'Product not found' });
+    catalog.invalidate();
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: 'Could not delete product' }); }
 });

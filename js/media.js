@@ -20,8 +20,21 @@
 
   const Media = (WT.Media = window.Media = { videos: VIDEOS });
   Media.get = (id) => VIDEOS.find((v) => v.id === id);
-  Media.reels = () => VIDEOS.filter((v) => v.orientation === 'portrait');
-  Media.url = (v, key) => WT.root + v[key || 'src'];
+  // Clips the owner manages in the admin banner manager are kept out of the "Watch & shop" reels (they belong to the hero).
+  Media.reels = () => VIDEOS.filter((v) => v.orientation === 'portrait' && !v.hero);
+  // A file on this site ("/public/hero/x.mp4" or "public/videos/x.mp4") or a full https link.
+  const fileUrl = (u) => (/^https?:/i.test(u) ? u : WT.root + String(u).replace(/^\//, ''));
+  Media.url = (v, key) => (v[key || 'src'] ? fileUrl(v[key || 'src']) : '');
+  // Registers a clip from the banner manager so the slide and the full-screen player can use it.
+  Media.addHero = function (s) {
+    const id = 'h' + s.id; let v = Media.get(id);
+    const clip = { id, hero: true, title: s.title, tagline: s.tagline, src: s.mediaUrl, poster: s.posterUrl || '', orientation: s.orientation || 'portrait', keywords: [],
+      productId: s.productId || null, cta: s.ctaLabel && s.ctaUrl ? { label: s.ctaLabel, url: s.ctaUrl } : null };
+    if (v) Object.assign(v, clip); else VIDEOS.push(v = clip);
+    return v;
+  };
+  // Visitors on a data-saver connection get the still picture instead of an auto-playing video.
+  const saveData = () => !!(navigator.connection && (navigator.connection.saveData || /(^|-)2g$/.test(navigator.connection.effectiveType || '')));
 
   // Videos whose keywords appear in the product name (most specific keyword first).
   Media.forProduct = function (p) {
@@ -31,6 +44,16 @@
 
   // Where should the "shop this" button go? A matching catalogue product if there is one, otherwise the contact form.
   Media.cta = function (v) {
+    if (v.hero) {
+      if (v.cta) return { label: v.cta.label, href: /^https?:/i.test(v.cta.url) ? v.cta.url : WT.page(v.cta.url), wa: false, icon: 'fa-arrow-right' };
+      const pin = v.productId && window.Products ? Products.getProductById(v.productId) : null;
+      if (pin) return { label: `View ${pin.name.slice(0, 28)}`, href: Products.href(pin), wa: false, icon: 'fa-bag-shopping' };
+      // No button set: if a product in the shop is named like the clip ("iPhone 17 Pro"), send people there.
+      const t = String(v.title || '').toLowerCase().trim();
+      const hit = t.length >= 3 && window.Products ? Products.active().find((p) => p.name.toLowerCase().includes(t)) : null;
+      if (hit) return { label: 'Shop now', href: Products.href(hit), wa: false, icon: 'fa-bag-shopping' };
+      return { label: `Ask about ${v.title.slice(0, 24)}`, href: Media.enquiryUrl(v), wa: false, icon: 'fa-envelope' };
+    }
     const hit = (window.Products ? Products.active() : []).find((p) => v.keywords.some((k) => p.name.toLowerCase().includes(k)));
     if (hit) return { label: `View ${hit.name.slice(0, 28)}`, href: Products.href(hit), wa: false, icon: 'fa-bag-shopping' };
     return { label: `Ask about the ${v.title}`, href: `${WT.page('/contact')}?subject=${encodeURIComponent('Product question')}&message=${encodeURIComponent(`Hi! I saw the ${v.title} video. Is it available, and what's the price?`)}`, wa: false, icon: 'fa-envelope' };
@@ -38,18 +61,20 @@
 
   // Clean rounded video card (no device frame) used by the hero slider.
   Media.videoCard = function (v) {
-    return `<div class="vid-card" aria-hidden="true"><video muted loop playsinline preload="none" poster="${WT.root + v.poster}" data-src="${WT.root + v.src}" tabindex="-1"></video></div>`;
+    const poster = Media.url(v, 'poster');
+    return `<div class="vid-card${v.orientation === 'landscape' ? ' is-landscape' : v.orientation === 'square' ? ' is-square' : ''}" aria-hidden="true"><video muted loop playsinline preload="none"${poster ? ` poster="${poster}"` : ''} data-src="${Media.url(v)}" tabindex="-1"></video></div>`;
   };
   // Where an enquiry about a clip should go when the catalogue has no matching product: the on-site form.
   Media.enquiryUrl = (v) => `${WT.page('/contact')}?subject=${encodeURIComponent('Product question')}&message=${encodeURIComponent(`Hi! I'd like the price and availability of the ${v.title}.`)}`;
-  Media.play = (video) => { if (!video) return; if (!video.src && video.dataset.src) video.src = video.dataset.src; const p = video.play(); if (p && p.catch) p.catch(() => {}); };
+  Media.play = (video) => { if (!video || saveData()) return; if (!video.src && video.dataset.src) video.src = video.dataset.src; const p = video.play(); if (p && p.catch) p.catch(() => {}); };
+  Media.warm = (video) => { if (video && !video.src && video.dataset.src && !saveData()) video.src = video.dataset.src; };   // start loading the next clip
   Media.pause = (video) => { if (video) video.pause(); };
 
   // ── Full-screen player ─────────────────────────────────
   let modal = null, list = [], idx = 0, lastFocus = null;
   function render() {
     const v = list[idx]; const cta = Media.cta(v);
-    modal.querySelector('.player-stage').innerHTML = `<video src="${Media.url(v)}" poster="${Media.url(v, 'poster')}" autoplay loop playsinline controls controlsList="nodownload noplaybackrate"></video>`;
+    modal.querySelector('.player-stage').innerHTML = `<video src="${Media.url(v)}" ${v.poster ? `poster="${Media.url(v, 'poster')}" ` : ''}autoplay loop playsinline controls controlsList="nodownload noplaybackrate"></video>`;
     modal.querySelector('.player-title').textContent = v.title;
     modal.querySelector('.player-tagline').textContent = v.tagline;
     const a = modal.querySelector('.player-cta'); a.href = cta.href; a.className = 'btn btn-lg player-cta ' + (cta.wa ? 'btn-wa' : 'btn-primary');

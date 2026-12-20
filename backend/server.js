@@ -30,6 +30,7 @@ const { rateLimit } = require('./src/middleware/rateLimit');
 
 const authRoutes = require('./src/routes/auth.routes');
 const adminRoutes = require('./src/routes/admin.routes');
+const adminHeroRoutes = require('./src/routes/admin.hero.routes');
 const adminShopRoutes = require('./src/routes/admin.shop.routes');
 const adminCatalogRoutes = require('./src/routes/admin.catalog.routes');
 const adminUsersRoutes = require('./src/routes/admin.users.routes');
@@ -42,20 +43,25 @@ const notificationRoutes = require('./src/routes/notifications.routes');
 const shopRoutes = require('./src/routes/shop.routes');
 const pagesLib = require('./src/lib/pages');
 const seoLib = require('./src/lib/seo');
+const catalog = require('./src/lib/catalog');
 
 // Express 4 does not catch rejected promises. Log them instead of letting Node (v15+) kill the whole server.
 process.on('unhandledRejection', (err) => console.error('[server] Unhandled rejection:', err && err.stack || err));
-process.on('uncaughtException', (err) => console.error('[server] Uncaught exception:', err && err.stack || err));
+// After an uncaught exception the process may be in a broken state: finish up and exit, and let the supervisor
+// (Docker / PM2 / systemd) start a clean one.
+process.on('uncaughtException', (err) => { console.error('[server] Uncaught exception:', err && err.stack || err); shutdown('uncaughtException', 1); });
 
 const app = express();
 const PORT = process.env.PORT || 4000;
 const FRONTEND_ROOT = path.join(__dirname, '..');
 
 app.disable('x-powered-by');
-app.set('trust proxy', 1); // correct client IPs behind Railway/Render/nginx
+// How many proxies sit in front of the app (1 = nginx or a host like Railway/Render; 2 = Cloudflare + nginx). Needed for correct visitor IPs.
+app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
 
 app.use(compression());   // gzip JSON/JS/CSS
-app.use(morgan(isProd ? 'combined' : 'dev'));
+// Static files and health pings would drown the log at scale.
+app.use(morgan(isProd ? 'combined' : 'dev', { skip: (req) => req.path === '/healthz' || /^\/(css|js|IMAGES|public)\//.test(req.path) }));
 
 // Basic security headers (no extra dependency needed).
 app.use((req, res, next) => {
@@ -78,11 +84,22 @@ app.use('/api', cors({
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
-// ── API ─────────────────────────────────────────────────
+// Liveness: answers without touching the database (for load balancers / Docker). /api/health also checks the database.
+app.get('/healthz', (req, res) => res.set('Cache-Control', 'no-store').json({ ok: true }));
+
+// Overall safety net for the whole API. Generous for reading (shared mobile IPs), tighter for anything that changes data.
+app.use('/api', rateLimit({ windowMs: 60 * 1000, max: Number(process.env.RATE_LIMIT_READ) || 1500, message: 'Too many requests. Please slow down a little.' }));
+// (Admin, product and upload routes are behind the owner's login, and a CSV import legitimately sends many saves in a minute.)
+const writeLimiter = rateLimit({ windowMs: 60 * 1000, max: Number(process.env.RATE_LIMIT_WRITE) || 240, message: 'Too many requests. Please slow down a little.',
+  skip: (req) => /^\/(admin|products|uploads)(\/|$)/.test(req.path) });
+app.use('/api', (req, res, next) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' ? next() : writeLimiter(req, res, next)));
+
+// ── API ──────────────────────────────────────────
+// Readiness: also checks the database (used by deploy.sh, the smoke test and uptime monitors).
 app.get('/api/health', async (req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'ok', db: 'up', time: new Date().toISOString() });
+    res.set('Cache-Control', 'no-store').json({ status: 'ok', db: 'up', time: new Date().toISOString() });
   } catch (e) {
     res.status(503).json({ status: 'degraded', db: 'down' });
   }
@@ -111,6 +128,7 @@ app.use('/api/orders', (req, res, next) => (req.method === 'POST'
 app.get('/api/version', (req, res) => res.set('Cache-Control', 'no-store').json({ build: require('./src/lib/build').BUILD }));
 
 app.use('/api/auth', authRoutes);
+app.use('/api/admin/hero', adminHeroRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/admin', adminShopRoutes);
 app.use('/api/admin', adminCatalogRoutes);
@@ -148,6 +166,8 @@ const codeOpts = { dotfiles: 'ignore', index: false, etag: true, setHeaders: (re
   app.use('/' + dir, express.static(path.join(FRONTEND_ROOT, dir), staticOpts));
 });
 // Product images get a long cache (filenames are timestamped, never reused).
+// Banner uploads have a unique name each time, so browsers and CDNs may keep them for a month.
+app.use('/public/hero', express.static(path.join(FRONTEND_ROOT, 'public', 'hero'), { maxAge: '30d', immutable: true, dotfiles: 'ignore' }));
 app.use('/public/images/products', express.static(path.join(FRONTEND_ROOT, 'public', 'images', 'products'), { maxAge: '30d', dotfiles: 'ignore' }));
 
 const PUBLIC_FILES = [
@@ -165,22 +185,30 @@ pagesLib.install(app);
 app.get('/sitemap.xml', async (req, res) => {
   try {
     const base = pagesLib.origin(req);
-    const rows = await seoLib.activeProducts();
-    const day = (d) => new Date(d).toISOString().slice(0, 10);
-    const newest = rows.reduce((m, r) => (r.date_updated && new Date(r.date_updated) > m ? new Date(r.date_updated) : m), new Date(0));
-    const lastmod = (d) => (d && new Date(d).getTime() > 0 ? `<lastmod>${day(d)}</lastmod>` : '');
-    const entry = (loc, d, freq, prio, extra) => `<url><loc>${seoLib.escXml(loc)}</loc>${lastmod(d)}<changefreq>${freq}</changefreq><priority>${prio}</priority>${extra || ''}</url>`;
-    const cats = new Map();
-    rows.forEach((r) => { if (!r.category) return; const k = seoLib.catSlug(r.category); const d = r.date_updated ? new Date(r.date_updated) : new Date(0); if (!cats.has(k) || d > cats.get(k)) cats.set(k, d); });
-    const staticPages = [['', 'daily', '1.0', newest], ['shop', 'daily', '0.9', newest], ['login', 'monthly', '0.4'], ['register', 'monthly', '0.4'], ['about', 'monthly', '0.5'], ['contact', 'monthly', '0.5'], ['faq', 'monthly', '0.6'], ['shipping', 'monthly', '0.5'], ['returns', 'monthly', '0.4'], ['privacy', 'yearly', '0.2'], ['terms', 'yearly', '0.2']];
-    const urls = [
-      ...staticPages.map(([p, f, pr, d]) => entry(`${base}/${p}`, d, f, pr)),
-      ...[...cats.entries()].map(([slug, d]) => entry(`${base}/shop/${slug}`, d, 'daily', '0.8')),
-      ...rows.map((r) => entry(`${base}${pagesLib.productPath(r)}`, r.date_updated, 'weekly', '0.7',
-        (r.images || []).filter(Boolean).slice(0, 6).map((u) => `<image:image><image:loc>${seoLib.escXml(seoLib.absUrl(base, u))}</image:loc><image:title>${seoLib.escXml(r.name)}</image:title></image:image>`).join(''))),
-    ];
-    res.type('application/xml').set('Cache-Control', 'public, max-age=1800')
-      .send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${urls.join('')}</urlset>`);
+    const bundle = await catalog.get();
+    let ent = bundle.html.get('sitemap:' + base);      // built (and compressed) once per catalogue version
+    if (!ent) {
+      const rows = bundle.seoRows.slice(0, 49000);      // a sitemap file may list 50,000 addresses at most
+      const day = (d) => new Date(d).toISOString().slice(0, 10);
+      const newest = rows.reduce((m, r) => (r.date_updated && new Date(r.date_updated) > m ? new Date(r.date_updated) : m), new Date(0));
+      const lastmod = (d) => (d && new Date(d).getTime() > 0 ? `<lastmod>${day(d)}</lastmod>` : '');
+      const entry = (loc, d, freq, prio, extra) => `<url><loc>${seoLib.escXml(loc)}</loc>${lastmod(d)}<changefreq>${freq}</changefreq><priority>${prio}</priority>${extra || ''}</url>`;
+      const cats = new Map();
+      rows.forEach((r) => { if (!r.category) return; const k = seoLib.catSlug(r.category); const d = r.date_updated ? new Date(r.date_updated) : new Date(0); if (!cats.has(k) || d > cats.get(k)) cats.set(k, d); });
+      const staticPages = [['', 'daily', '1.0', newest], ['shop', 'daily', '0.9', newest], ['login', 'monthly', '0.4'], ['register', 'monthly', '0.4'], ['about', 'monthly', '0.5'], ['contact', 'monthly', '0.5'], ['faq', 'monthly', '0.6'], ['shipping', 'monthly', '0.5'], ['returns', 'monthly', '0.4'], ['privacy', 'yearly', '0.2'], ['terms', 'yearly', '0.2']];
+      const urls = [
+        ...staticPages.map(([p, f, pr, d]) => entry(`${base}/${p}`, d, f, pr)),
+        ...[...cats.entries()].map(([slug, d]) => entry(`${base}/shop/${slug}`, d, 'daily', '0.8')),
+        ...rows.map((r) => entry(`${base}${pagesLib.productPath(r)}`, r.date_updated, 'weekly', '0.7',
+          (r.images || []).filter(Boolean).slice(0, 6).map((u) => `<image:image><image:loc>${seoLib.escXml(seoLib.absUrl(base, u))}</image:loc><image:title>${seoLib.escXml(r.name)}</image:title></image:image>`).join(''))),
+      ];
+      const xml = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${urls.join('')}</urlset>`);
+      ent = { xml, gz: require('zlib').gzipSync(xml, { level: 6 }) };
+      bundle.html.set('sitemap:' + base, ent);
+    }
+    res.type('application/xml').set({ 'Cache-Control': 'public, max-age=1800', 'Vary': 'Accept-Encoding' });
+    if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) { res.set('Content-Encoding', 'gzip'); return res.send(ent.gz); }
+    res.send(ent.xml);
   } catch (e) { res.status(500).type('text/plain').send('sitemap unavailable'); }
 });
 
@@ -197,15 +225,22 @@ app.use((err, req, res, next) => {
 });
 
 const server = app.listen(PORT, () => {
-  console.log(`\n  Will's Tech Store backend running:`);
+  console.log(`\n  Will's Tech Store backend running (pid ${process.pid}):`);
   console.log(`  → http://localhost:${PORT}          (storefront)`);
   console.log(`  → http://localhost:${PORT}/admin/login  (admin panel)`);
   console.log(`  → http://localhost:${PORT}/api/health         (API health check)\n`);
 });
+// Behind nginx / a load balancer: keep connections open a little longer than the proxy does, or visitors see random 502s.
+server.keepAliveTimeout = 65 * 1000;
+server.headersTimeout = 66 * 1000;
+server.requestTimeout = 5 * 60 * 1000;   // long enough for an admin to upload a video on a slow connection
 
-// Graceful shutdown (Docker/Railway send SIGTERM on deploy).
-['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => {
+// Graceful shutdown (Docker/PM2/Railway send SIGTERM on deploy): stop taking new requests, finish the current ones, close the database.
+let closing = false;
+function shutdown(sig, code) {
+  if (closing) return; closing = true;
   console.log(`[server] ${sig} received, shutting down...`);
-  server.close(() => pool.end().then(() => process.exit(0)));
-  setTimeout(() => process.exit(1), 10000).unref();
-}));
+  server.close(() => pool.end().then(() => process.exit(code || 0), () => process.exit(code || 0)));
+  setTimeout(() => process.exit(code || 1), 10000).unref();
+}
+['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => shutdown(sig, 0)));

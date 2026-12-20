@@ -44,6 +44,7 @@ const abs = (req, u) => (/^https?:\/\//i.test(u) ? u : origin(req) + (u.startsWi
 
 const { stamp } = require('./build');
 const seo = require('./seo');
+const catalog = require('./catalog');
 const cache = new Map();
 function readFile(rel) {
   if (isProd && cache.has(rel)) return cache.get(rel);
@@ -119,13 +120,32 @@ function sendHtml(res, html, status) {
   res.status(status || 200).type('html').set('Cache-Control', 'no-cache').send(stamp(html));   // stamp = the cache bump (?v=BUILD on every script/style)
 }
 
+// ── Rendered-page cache ─────────────────────────────────────────────────────
+// A page like the home page is identical for every visitor, so it is rendered, stamped and compressed ONCE and then sent
+// from memory (with an ETag, so repeat visitors get an empty 304). Entries expire after a minute and are keyed by the
+// catalogue version, so a product edit shows up right away.
+const zlib = require('zlib');
+const crypto = require('crypto');
+const { promisify } = require('util');
+const { createCache } = require('./cache');
+const gzipAsync = promisify(zlib.gzip), brotliAsync = promisify(zlib.brotliCompress);
+const pageCache = createCache({ ttlMs: 60 * 1000, max: 3000 });
+async function sendCached(req, res, key, render, status) {
+  const e = await pageCache.get(key, async () => {
+    const buf = Buffer.from(stamp(await render()));
+    const [gz, br] = await Promise.all([gzipAsync(buf, { level: 6 }), brotliAsync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })]);
+    return { buf, gz, br, etag: '"' + crypto.createHash('sha1').update(buf).digest('hex').slice(0, 20) + '"' };
+  });
+  res.status(status || 200).set({ 'Cache-Control': 'no-cache', 'ETag': e.etag, 'Vary': 'Accept-Encoding', 'Content-Type': 'text/html; charset=utf-8' });
+  if (req.headers['if-none-match'] === e.etag) return res.status(304).end();
+  const ae = String(req.headers['accept-encoding'] || '');
+  if (/\bbr\b/.test(ae)) { res.set('Content-Encoding', 'br'); return res.send(e.br); }
+  if (/\bgzip\b/.test(ae)) { res.set('Content-Encoding', 'gzip'); return res.send(e.gz); }
+  return res.send(e.buf);
+}
+
 async function loadProduct(id) {
-  try {
-    const { rows } = await pool.query(
-      `SELECT id, name, description, short_description, price, original_price, images, category, brand, sku, stock, status, rating, review_count, date_updated
-         FROM products WHERE id::text = $1`, [String(id)]);
-    return rows[0] || null;
-  } catch (e) { return null; }
+  try { return await catalog.getProductRow(id); } catch (e) { return null; }   // shared, briefly cached (no query per page view)
 }
 
 const DEFAULT_IMAGE = '/IMAGES/social-share.jpg';
@@ -137,8 +157,10 @@ const CARD_W = 1200, CARD_H = 630;
 const CARD_VERSION = 3;   // bump to make every platform fetch a fresh share image
 
 async function loadCategoryRows(slug) {
-  const rows = await seo.activeProducts();
-  return rows.filter((r) => seo.catSlug(r.category) === slug);
+  const b = await catalog.get();
+  let rows = b.html.get('cat:' + slug);                 // one array per catalogue version, so the HTML built from it is cached too
+  if (!rows) { rows = b.seoRows.filter((r) => seo.catSlug(r.category) === slug); b.html.set('cat:' + slug, rows); }
+  return rows;
 }
 
 function install(app) {
@@ -170,14 +192,17 @@ function install(app) {
   // ── Home ────────────────────────────────────────────────────────────
   app.get('/', async (req, res) => {
     const base = origin(req);
-    const [info, rows] = await Promise.all([seo.siteInfo(), seo.activeProducts()]);
-    sendHtml(res, withMeta(readFile('index.html'), {
-      title: HOME_TITLE, description: HOME_DESC, ogTitle: "Will's Tech Store · Authentic phones, laptops & gadgets in Uganda",
-      ogDescription: 'Genuine, sealed tech delivered across Uganda. Pay on delivery with MTN MoMo, Airtel Money or cash.',
-      url: base + '/', image: abs(req, DEFAULT_IMAGE), imageAlt: "Will's Tech Store: authentic phones, audio and gadgets in Uganda",
-      dropLd: true, jsonld: [seo.orgGraph(base, info)],
-      beforeMainEnd: rows.length ? seo.catalogueHtml(rows, { title: 'Shop by category', sub: 'Everything we stock in Uganda, priced in UGX, with pay on delivery.', limit: 8 }) : '',
-    }));
+    const b = await catalog.get();
+    return sendCached(req, res, `home|${base}|${b.version}`, async () => {
+      const [info, rows] = await Promise.all([seo.siteInfo(), seo.activeProducts()]);
+      return withMeta(readFile('index.html'), {
+        title: HOME_TITLE, description: HOME_DESC, ogTitle: "Will's Tech Store · Authentic phones, laptops & gadgets in Uganda",
+        ogDescription: 'Genuine, sealed tech delivered across Uganda. Pay on delivery with MTN MoMo, Airtel Money or cash.',
+        url: base + '/', image: abs(req, DEFAULT_IMAGE), imageAlt: "Will's Tech Store: authentic phones, audio and gadgets in Uganda",
+        dropLd: true, jsonld: [seo.orgGraph(base, info)],
+        beforeMainEnd: rows.length ? seo.catalogueHtml(rows, { title: 'Shop by category', sub: 'Everything we stock in Uganda, priced in UGX, with pay on delivery.', limit: 8 }) : '',
+      });
+    });
   });
 
   // ── Plain pages ─────────────────────────────────────────────────────
@@ -201,13 +226,13 @@ function install(app) {
         meta.title = "Shop Phones, Laptops, Speakers & Gadgets in Uganda | Will's Tech Store";
         meta.description = `Browse ${rows.length || 'all our'} authentic smartphones, speakers, power banks and creator gear in Uganda. Filter by category, brand and price. Pay on delivery.`;
         meta.jsonld = [seo.breadcrumbLd([['Home', base + '/'], ['Shop', base + '/shop']])];
-        meta.beforeMainEnd = rows.length ? seo.catalogueHtml(rows, { title: 'All products by category', sub: 'Authentic, brand-new stock with delivery across Uganda.' }) : '';
+        meta.beforeMainEnd = rows.length ? seo.catalogueHtml(rows, { title: 'All products by category', sub: 'Authentic, brand-new stock with delivery across Uganda.', limit: 12 }) : '';
       } else if (!meta.noindex) {
         const t = (/<title>([^<]*)<\/title>/i.exec(html) || [])[1] || '';
         const label = t.split('|')[0].replace(/&amp;/g, '&').trim();
         if (label) meta.jsonld = [seo.breadcrumbLd([['Home', base + '/'], [label, base + route]])];
       }
-      sendHtml(res, withMeta(html, meta));
+      return sendCached(req, res, `page|${route}|${base}|${route === '/shop' ? (await catalog.get()).version : ''}`, async () => withMeta(html, meta));
     });
   });
 
@@ -223,12 +248,13 @@ function install(app) {
       .replace(/(<p id="shop-sub">)[^<]*(<\/p>)/, `$1${esc(`Authentic ${cm.label.toLowerCase()} in Uganda, delivered to your door. Pay on delivery.`)}$2`)
       .replace(/(<span id="crumb">)[^<]*(<\/span>)/, `$1${esc(cm.label)}$2`);
     const first = rows.find((r) => (r.images || [])[0]);
-    sendHtml(res, withMeta(html, {
+    const bv = (await catalog.get()).version;
+    return sendCached(req, res, `cat|${slug}|${base}|${bv}`, async () => withMeta(html, {
       title: cm.title, description: cm.description, ogTitle: `${cm.label} in Uganda · Will's Tech Store`, ogDescription: `${rows.length} authentic ${cm.label.toLowerCase()} with delivery across Uganda. Pay on delivery.`,
       url: base + path, image: first ? `${base}/share/product/${first.id}.jpg?c=${CARD_VERSION}` : abs(req, DEFAULT_IMAGE), imageAlt: `${cm.label} at Will's Tech Store`,
       extra: [`<script>window.__CATEGORY__=${JSON.stringify(slug)};window.__SEO_TITLE__=${JSON.stringify(cm.title)}</script>`],
       jsonld: [seo.breadcrumbLd([['Home', base + '/'], ['Shop', base + '/shop'], [cm.label, base + path]]), seo.collectionLd(base, path, cm.label, rows)],
-      beforeMainEnd: seo.catalogueHtml(rows, { title: `All ${cm.label.toLowerCase()} in Uganda`, sub: `${rows.length} authentic ${rows.length === 1 ? 'product' : 'products'}, delivered across Uganda. Pay on delivery.` }),
+      beforeMainEnd: seo.catalogueHtml(rows, { title: `All ${cm.label.toLowerCase()} in Uganda`, sub: `${rows.length} authentic ${rows.length === 1 ? 'product' : 'products'}, delivered across Uganda. Pay on delivery.`, limit: 200 }),
     }));
   });
 
@@ -253,7 +279,7 @@ function install(app) {
     const a = html.indexOf('<div id="pdp-root">'), b = html.indexOf('<section class="section" id="related-section"');
     const withContent = a > -1 && b > a ? html.slice(0, a) + `<div id="pdp-root">${seo.productHtml(base, row, canonical)}</div>\n\n  ` + html.slice(b) : html;
 
-    sendHtml(res, withMeta(withContent, {
+    return sendCached(req, res, `pdp|${row.id}|${base}|${v}|${row.stock}|${row.rating}|${row.review_count}|${row.price}`, async () => withMeta(withContent, {
       title: seo.productTitle(row.name), description: seo.productDescription(row),
       ogTitle: `${row.name} · ${seo.money(row.price)}`, ogDescription: seo.productShareDescription(row), type: 'product',
       url: base + canonical, image, imageAlt: row.name,

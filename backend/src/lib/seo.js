@@ -5,6 +5,8 @@
 //   • /llms.txt, the Google Merchant feed and IndexNow pings
 const { pool } = require('../db');
 const { getStoreForAdmin } = require('../shopConfig');
+const catalog = require('./catalog');
+const { createCache } = require('./cache');
 
 const NAME = "Will's Tech Store";
 const SUFFIX = ` | ${NAME}`;
@@ -150,7 +152,15 @@ function productHtml(base, row, canonicalPath) {
 
 // "Shop by category": a card per category with a thumbnail, name and price for each product. Every product is a plain link, so
 // crawlers (and people) can reach all of them from the home and shop pages.   opts: { title, sub, limit }
+// The same catalogue block is shown to every visitor, so it is built once per catalogue version (keyed by the rows array).
+const htmlMemo = new WeakMap();
 function catalogueHtml(rows, opts) {
+  let m = htmlMemo.get(rows); if (!m) { m = new Map(); htmlMemo.set(rows, m); }
+  const key = JSON.stringify(opts || {});
+  if (!m.has(key)) m.set(key, buildCatalogueHtml(rows, opts));
+  return m.get(key);
+}
+function buildCatalogueHtml(rows, opts) {
   const o = typeof opts === 'string' ? { title: opts } : (opts || {});
   const groups = new Map();
   rows.forEach((r) => { const k = r.category || 'Other'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
@@ -169,13 +179,16 @@ function catalogueHtml(rows, opts) {
 }
 
 // ── Data ──────────────────────────────────────────────────────────────
+// Every active product, from the shared in-memory catalogue (no database query per page view, and no 1,000-product cut-off).
 async function activeProducts() {
-  try {
-    const { rows } = await pool.query(
-      `SELECT id, name, description, short_description, price, original_price, images, category, brand, sku, stock, rating, review_count, date_updated
-         FROM products WHERE status = 'active' ORDER BY featured DESC, date_updated DESC LIMIT 1000`);
-    return rows;
-  } catch (e) { return []; }
+  try { return (await catalog.get()).seoRows; } catch (e) { return []; }
+}
+// The Merchant feed wants long descriptions, which the shared catalogue shortens, so it has its own copy (cached for 30 minutes).
+const feedCache = createCache({ ttlMs: 30 * 60 * 1000, max: 4 });
+function feedRows() {
+  return feedCache.get('rows', async () => (await pool.query(
+    `SELECT id, name, description, short_description, price, original_price, images, category, brand, sku, stock, rating, review_count, date_updated
+       FROM products WHERE status = 'active' ORDER BY featured DESC, date_updated DESC`)).rows);
 }
 
 // ── /llms.txt: a plain, structured summary for AI assistants ──────────
@@ -200,7 +213,7 @@ async function llmsTxt(base) {
 
 // ── Google Merchant Center feed (free product listings on Google) ─────
 async function merchantFeed(base) {
-  const [info, rows] = await Promise.all([siteInfo(), activeProducts()]);
+  const [info, rows] = await Promise.all([siteInfo(), feedRows()]);
   const items = rows.filter((r) => (r.images || []).length && Number(r.price) > 0).map((r) => {
     const imgs = r.images.map((u) => absUrl(base, u));
     const was = r.original_price != null ? Number(r.original_price) : 0;

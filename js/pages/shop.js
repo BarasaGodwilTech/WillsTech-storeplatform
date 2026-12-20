@@ -70,19 +70,35 @@
     $('active-filters').innerHTML = out.join('');
   }
 
+  // A catalogue too large for the browser is searched on the server instead (same filters, same page, same look).
+  const remote = () => Products.truncated && !Products.fromFallback;
+  let seq = 0;
+  async function renderRemote() {
+    const my = ++seq, base = typeof window.API_BASE === 'string' ? window.API_BASE : '/api', qs = new URLSearchParams();
+    qs.set('limit', Math.min(state.shown, 300)); qs.set('sort', state.sort);
+    if (state.q) qs.set('q', state.q); if (state.category) qs.set('category', state.category); if (state.collection) qs.set('filter', state.collection);
+    if (state.min !== '') qs.set('min', state.min); if (state.max !== '') qs.set('max', state.max); if (state.instock) qs.set('stock', '1'); if (state.brands.length) qs.set('brand', state.brands.join(','));
+    let d; try { d = await (await fetch(`${base}/products/query?${qs}`)).json(); } catch (e) { return; }
+    if (my !== seq || !d || !Array.isArray(d.products)) return;
+    paint(Products.total || d.total, d.total, d.products);
+  }
   function render() {
+    if (remote()) return renderRemote();
     const all = Products.active();
     const list = all.filter(matches).sort(SORTS[state.sort]);
-    sidebar(all); brandsAndQuick(); chips(); writeURL();
+    paint(all.length, list.length, list.slice(0, state.shown));
+  }
+  function paint(allCount, total, page) {
+    sidebar({ length: allCount }); brandsAndQuick(); chips(); writeURL();
     const title = state.collection ? (COLLECTIONS.find((c) => c[0] === state.collection) || [0, 'Shop'])[1] : state.category ? WT.cap(catName(slug(state.category))) : 'Shop';
     $('shop-title').textContent = title; $('crumb').textContent = title; document.title = (window.__SEO_TITLE__ && !state.collection && state.category === window.__CATEGORY__) ? window.__SEO_TITLE__ : `${title} | Will's Tech Store`;   // keep the search-optimised title the server wrote
-    $('shop-count').textContent = `${list.length} product${list.length === 1 ? '' : 's'}`;
-    $('filters-apply').textContent = `Show ${list.length} result${list.length === 1 ? '' : 's'}`;
+    $('shop-count').textContent = `${total} product${total === 1 ? '' : 's'}`;
+    $('filters-apply').textContent = `Show ${total} result${total === 1 ? '' : 's'}`;
     const empty = `<div class="empty-state"><i class="fa-solid fa-magnifying-glass"></i><h3>No matches</h3><p>Try removing a filter, or tell us what you're after.</p>
       <div class="form-actions" style="justify-content:center"><button class="btn btn-dark" id="empty-reset">Clear filters</button><a class="btn btn-wa" target="_blank" rel="noopener" href="${WT.waLink('Hi! I\'m looking for something I couldn\'t find on your site.')}"><i class="fa-brands fa-whatsapp"></i> Ask on WhatsApp</a></div></div>`;
-    Products.render($('shop-grid'), list.slice(0, state.shown), empty);
-    const more = $('load-more'); more.hidden = list.length <= state.shown;
-    more.textContent = `Show more (${list.length - state.shown} left)`;
+    Products.render($('shop-grid'), page, empty);
+    const more = $('load-more'); more.hidden = total <= state.shown;
+    more.textContent = `Show more (${total - state.shown} left)`;
   }
   const change = (fn) => { fn(); state.shown = PAGE; render(); };
 
