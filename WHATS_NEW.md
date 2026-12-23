@@ -103,3 +103,22 @@ WhatsApp, Facebook and others **remember** a link's preview. After deploying:
 ## Upgrading
 Run the migration (it adds the delivery columns and converts old lead-time text), then restart. Your cron command does both:
 `npm install --omit=dev && npm run migrate && pm2 restart willstech --update-env`. The new share-image tools install with `npm install`.
+
+---
+
+# Update 3: Sign in / Sign up for Google's extra links ("sitelinks")
+
+The extra links under your site in Google ("Contact us", "Shop", "About us", "Delivery & payment") are chosen by Google automatically
+from your visible links; nothing can force a page into them. They came from the footer. So:
+
+* The footer now has **Sign in** and **Create account** (shown to visitors who are not signed in, which is also what Google sees;
+  signed-in customers see **My account** instead). Both pages were already indexable, in the sitemap and had clear titles.
+* The footer paragraph ("We are your go-to for authentic tech…") is marked `data-nosnippet`, so Google stops using it as the
+  description under Contact, Shop and Smartphones, and uses each page's own description instead.
+
+**To speed it up (Google Search Console, free):**
+1. Open Search Console → **URL inspection**, paste `https://willstech.store/login`, then **Request indexing**. Repeat for `/register`
+   and `/` (the home page, so Google re-reads the new footer).
+2. Make sure `https://willstech.store/sitemap.xml` is submitted under **Sitemaps**.
+3. Be patient: Google re-evaluates sitelinks over days to weeks, and login pages are not always chosen because Google tends to prefer
+   content pages. If they do not appear after a few weeks, that is Google's choice, not a problem with the site.

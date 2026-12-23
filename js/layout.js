@@ -136,6 +136,8 @@
   </nav>`;
 
   const PAYMENTS = (S.payments || []).map((p) => `<span class="pay-icon" title="${p.name}"><img src="${R}IMAGES/pay/${p.icon}" alt="${p.name}" width="64" height="40" loading="lazy" decoding="async"></span>`).join('');
+  // Visitors who are not signed in get "Sign in / Create account" in the footer (search engines are visitors too, so these links are what they see).
+  const signedIn = (() => { try { return !!localStorage.getItem('willstech_token'); } catch (e) { return false; } })();
   const footer = `
   <footer class="site-footer" role="contentinfo">
     <div class="container">
@@ -149,8 +151,10 @@
       <div class="footer-top">
         <div class="footer-brand">
           <a class="footer-logo" href="/" aria-label="${S.name} home"><img src="${R}IMAGES/logo-white.svg?v=4" alt="${S.name}" width="168" height="138" loading="lazy" decoding="async"></a>
+          <div data-nosnippet style="display:contents">
           <p class="footer-tag">${S.tagline || ''}</p>
           <p>We are your go-to for authentic tech: genuine smartphones, audio and gadgets, delivered everywhere in Uganda.</p>
+          </div>
           <div class="footer-contact">
             <a href="${WT.waLink()}" target="_blank" rel="noopener"><i class="fa-brands fa-whatsapp"></i>${S.phone}</a>
             <a href="mailto:${S.email}"><i class="fa-regular fa-envelope"></i>${S.email}</a>
@@ -179,7 +183,8 @@
           <h4 style="margin-top:26px">Company</h4><ul>
           <li><a href="${WT.page('/about')}">About us</a></li>
           <li><a href="${WT.page('/wishlist')}">Wishlist</a></li>
-          <li><a href="${WT.page('/account')}">My account</a></li>
+          ${signedIn ? `<li><a href="${WT.page('/account')}">My account</a></li>` : `<li><a href="${WT.page('/login')}">Sign in</a></li>
+          <li><a href="${WT.page('/register')}">Create account</a></li>`}
         </ul></div>
       </div>
       <div class="footer-bottom">
