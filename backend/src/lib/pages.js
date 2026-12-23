@@ -45,6 +45,8 @@ const abs = (req, u) => (/^https?:\/\//i.test(u) ? u : origin(req) + (u.startsWi
 const { stamp } = require('./build');
 const seo = require('./seo');
 const catalog = require('./catalog');
+let ogcard = null;
+try { ogcard = require('./ogcard'); } catch (e) { console.warn('[share] category share images are unavailable:', e.message); }
 const cache = new Map();
 function readFile(rel) {
   if (isProd && cache.has(rel)) return cache.get(rel);
@@ -148,7 +150,13 @@ async function loadProduct(id) {
   try { return await catalog.getProductRow(id); } catch (e) { return null; }   // shared, briefly cached (no query per page view)
 }
 
-const DEFAULT_IMAGE = '/IMAGES/social-share.jpg';
+// Link-preview pictures (made by `npm run og`, see scripts/make-og-images.js). A page gets IMAGES/og/<page>.jpg when that file exists;
+// the ?v= part changes whenever the picture is re-made, so WhatsApp / Facebook fetch the new one instead of an old copy.
+const OG_DIR = path.join(__dirname, '..', '..', '..', 'IMAGES', 'og');
+function ogFor(name) {
+  try { return `/IMAGES/og/${name}.jpg?v=${Math.floor(fs.statSync(path.join(OG_DIR, name + '.jpg')).mtimeMs / 1000).toString(36)}`; } catch (e) { return null; }
+}
+const defaultImage = () => ogFor('home') || '/IMAGES/social-share.jpg';
 const HOME_TITLE = "Will's Tech Store | Authentic Phones, Laptops & Gadgets in Uganda";
 const HOME_DESC = 'Authentic smartphones, laptops, consoles and gadgets in Uganda. Delivery in Kampala, Mbale and nationwide. Pay on delivery with MTN MoMo, Airtel Money or cash.';
 
@@ -198,7 +206,7 @@ function install(app) {
       return withMeta(readFile('index.html'), {
         title: HOME_TITLE, description: HOME_DESC, ogTitle: "Will's Tech Store · Authentic phones, laptops & gadgets in Uganda",
         ogDescription: 'Genuine, sealed tech delivered across Uganda. Pay on delivery with MTN MoMo, Airtel Money or cash.',
-        url: base + '/', image: abs(req, DEFAULT_IMAGE), imageAlt: "Will's Tech Store: authentic phones, audio and gadgets in Uganda",
+        url: base + '/', image: abs(req, ogFor('home') || defaultImage()), imageAlt: "Will's Tech Store: authentic phones, audio and gadgets in Uganda",
         dropLd: true, jsonld: [seo.orgGraph(base, info)],
         beforeMainEnd: rows.length ? seo.catalogueHtml(rows, { title: 'Shop by category', sub: 'Everything we stock in Uganda, priced in UGX, with pay on delivery.', limit: 8 }) : '',
       });
@@ -210,7 +218,7 @@ function install(app) {
     app.get(route, async (req, res) => {
       const base = origin(req);
       const html = readFile(PAGES[route]);
-      const meta = { url: base + route, image: abs(req, DEFAULT_IMAGE), noindex: PRIVATE.has(route) };
+      const meta = { url: base + route, image: abs(req, ogFor(route.slice(1)) || defaultImage()), noindex: PRIVATE.has(route) };
 
       if (route === '/shop') {
         // /shop?category=audio → /shop/audio (one clean address per category, so each can rank on its own)
@@ -237,6 +245,11 @@ function install(app) {
   });
 
   // ── Category pages: /shop/<category> ────────────────────────────────
+  // Friendly addresses people guess or type: they land on the real page (and keep any ?tracking parameters).
+  const qs = (req) => (req.originalUrl.includes('?') ? '?' + req.originalUrl.split('?').slice(1).join('?') : '');
+  app.get(['/signup', '/sign-up', '/join', '/create-account'], (req, res) => res.redirect(301, '/register' + qs(req)));
+  app.get(['/signin', '/sign-in', '/log-in'], (req, res) => res.redirect(301, '/login' + qs(req)));
+
   app.get('/shop/:category', async (req, res) => {
     const base = origin(req), slug = seo.catSlug(req.params.category);
     if (slug !== req.params.category) return res.redirect(301, '/shop/' + slug + qsOf(req));
@@ -251,7 +264,7 @@ function install(app) {
     const bv = (await catalog.get()).version;
     return sendCached(req, res, `cat|${slug}|${base}|${bv}`, async () => withMeta(html, {
       title: cm.title, description: cm.description, ogTitle: `${cm.label} in Uganda · Will's Tech Store`, ogDescription: `${rows.length} authentic ${cm.label.toLowerCase()} with delivery across Uganda. Pay on delivery.`,
-      url: base + path, image: first ? `${base}/share/product/${first.id}.jpg?c=${CARD_VERSION}` : abs(req, DEFAULT_IMAGE), imageAlt: `${cm.label} at Will's Tech Store`,
+      url: base + path, image: `${base}/share/category/${slug}.jpg?c=${CARD_VERSION}`, imageAlt: `${cm.label} at Will's Tech Store`,
       extra: [`<script>window.__CATEGORY__=${JSON.stringify(slug)};window.__SEO_TITLE__=${JSON.stringify(cm.title)}</script>`],
       jsonld: [seo.breadcrumbLd([['Home', base + '/'], ['Shop', base + '/shop'], [cm.label, base + path]]), seo.collectionLd(base, path, cm.label, rows)],
       beforeMainEnd: seo.catalogueHtml(rows, { title: `All ${cm.label.toLowerCase()} in Uganda`, sub: `${rows.length} authentic ${rows.length === 1 ? 'product' : 'products'}, delivered across Uganda. Pay on delivery.`, limit: 200 }),
@@ -264,7 +277,7 @@ function install(app) {
     const row = id ? await loadProduct(id) : null;
     const html = readFile('pages/product.html');
     if (!row || row.status !== 'active') {
-      return sendHtml(res, withMeta(html, { title: "Product not found | Will's Tech Store", url: origin(req) + req.path, image: abs(req, DEFAULT_IMAGE), noindex: true }), 404);
+      return sendHtml(res, withMeta(html, { title: "Product not found | Will's Tech Store", url: origin(req) + req.path, image: abs(req, defaultImage()), noindex: true }), 404);
     }
     const base = origin(req), canonical = productPath(row);
     if (decodeURIComponent(req.path) !== canonical) return res.redirect(301, canonical + qsOf(req));   // old/short link → full link
@@ -337,7 +350,7 @@ function install(app) {
   }
   app.get('/share/product/:file', async (req, res) => {
     const m = /^(\d+)\.jpg$/.exec(req.params.file);
-    const fallback = () => res.redirect(302, DEFAULT_IMAGE);
+    const fallback = () => res.redirect(302, defaultImage());
     if (!m) return fallback();
     try {
       const row = await loadProduct(m[1]);
@@ -353,6 +366,24 @@ function install(app) {
       }
       res.type('image/jpeg').set('Cache-Control', 'public, max-age=86400').send(jpg);
     } catch (e) { console.warn('[share] card failed:', e.message); fallback(); }
+  });
+
+  // /share/category/<slug>.jpg: the link-preview picture for a shop category, drawn from that category's real product photos and kept
+  // in memory. A new category gets its own picture automatically. Unknown names fall back to the main picture.
+  const catCards = createCache({ ttlMs: 6 * 3600 * 1000, max: 150 });
+  app.get('/share/category/:file', async (req, res) => {
+    const m = /^([a-z0-9-]{1,80})\.jpg$/.exec(req.params.file);
+    const fallback = () => res.redirect(302, defaultImage());
+    if (!m || !ogcard) return fallback();
+    try {
+      const rows = await loadCategoryRows(m[1]);
+      if (!rows.length) return fallback();
+      const cm = seo.categoryMeta(rows[0].category, rows);
+      const sources = rows.map((r) => (r.images || [])[0]).filter(Boolean).slice(0, 10);
+      const key = crypto.createHash('sha1').update([CARD_VERSION, m[1], rows.length, ...sources].join('|')).digest('hex');
+      const jpg = await catCards.get(key, () => ogcard.categoryCard({ label: cm.label, count: rows.length, photoSources: sources }));
+      res.type('image/jpeg').set('Cache-Control', 'public, max-age=86400').send(jpg);
+    } catch (e) { console.warn('[share] category card failed:', e.message); fallback(); }
   });
 
   // ── Files for search engines and AI assistants ──────────────────────
@@ -380,7 +411,7 @@ function install(app) {
 
 function notFound(req, res) {
   if (req.accepts('html')) {
-    const html = withMeta(readFile('pages/404.html'), { title: "Page not found | Will's Tech Store", url: origin(req) + req.path, image: abs(req, DEFAULT_IMAGE), noindex: true });
+    const html = withMeta(readFile('pages/404.html'), { title: "Page not found | Will's Tech Store", url: origin(req) + req.path, image: abs(req, defaultImage()), noindex: true });
     return sendHtml(res, html, 404);   // same no-cache + build stamp as every other page
   }
   res.status(404).json({ error: 'Not found' });

@@ -38,7 +38,7 @@
               <div>
                 <h3><a href="${href}">${escapeHTML(i.name)}</a></h3>
                 ${g ? '<div class="gone-note"><i class="fa-solid fa-circle-exclamation"></i> No longer available</div>'
-                    : `<div class="unit">${formatPrice(i.price)} each</div>
+                    : `<div class="unit">${formatPrice(i.price)} each</div>${(() => { const w = Products.arrival(Products.getProductById(i.productId)); return w ? `<div class="cart-arrival"><i class="fa-solid fa-calendar-check"></i> ${escapeHTML(WT.arrivalSentence(w))}</div>` : ''; })()}
                        <div class="qty"><button data-act="dec" aria-label="Decrease quantity"><i class="fa-solid fa-minus"></i></button><span>${i.quantity}</span><button data-act="inc" aria-label="Increase quantity"${i.quantity >= Cart.MAX_QTY ? ' disabled' : ''}><i class="fa-solid fa-plus"></i></button></div>`}
               </div>
               <div class="line">${g ? '' : `<b>${formatPrice(i.price * i.quantity)}</b>`}<button class="link-btn" data-act="rm"><i class="fa-regular fa-trash-can"></i> Remove</button></div>
@@ -53,6 +53,7 @@
             : '<div class="free-ship" style="border-radius:16px;padding:14px 16px"><span><i class="fa-solid fa-circle-check" style="color:var(--signal)"></i> Free delivery unlocked</span></div>'}
           <div class="sum-row"><span>Subtotal</span><b>${formatPrice(total)}</b></div>
           <div class="sum-row"><span>Delivery</span><b>${th <= 0 ? 'Confirmed at checkout' : 'At checkout'}</b></div>
+          ${(() => { const w = WT.arrivalFor(items.map((i) => Products.getProductById(i.productId))); return w ? `<div class="sum-row"><span>Estimated arrival</span><b>${escapeHTML(WT.fmtWindow(w))}</b></div>` : ''; })()}
           <div class="sum-total"><span>Estimated total</span><strong>${formatPrice(total)}</strong></div>
           <a class="btn btn-primary btn-lg btn-block" href="/checkout" ${blocked ? 'aria-disabled="true" style="pointer-events:none;opacity:.45"' : ''}><i class="fa-solid fa-lock"></i> Checkout</a>
           <p class="fine"><i class="fa-solid fa-shield-halved"></i> Authentic · Pay on delivery · No account needed</p>

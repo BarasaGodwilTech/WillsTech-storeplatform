@@ -110,6 +110,7 @@
       <div class="sum-row"><span>Subtotal</span><b>${formatPrice(sub)}</b></div>
       ${disc ? `<div class="sum-row disc"><span>Code ${escapeHTML(coupon.code)}</span><b>− ${formatPrice(disc)}</b></div>` : ''}
       <div class="sum-row"><span>Delivery (${escapeHTML(zone().name)})</span><b>${fee === null ? 'We set the fee after you order' : fee === 0 ? 'Free' : formatPrice(fee)}</b></div>
+      ${(() => { const w = WT.arrivalFor(Cart.getItems().map((i) => Products.getProductById(i.productId))); return w ? `<div class="sum-row"><span>Estimated arrival</span><b>${escapeHTML(WT.fmtWindow(w))}</b></div>` : ''; })()}
       <div class="sum-total"><span>Total</span><strong>${formatPrice(total)}</strong></div>
       ${fee === null ? '<p class="fine">We will set the delivery fee and show it on your tracking page before you pay.</p>' : ''}`;
     const bt = document.getElementById('btn-total'); if (bt) bt.textContent = formatPrice(total);

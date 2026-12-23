@@ -10,6 +10,39 @@
   WT.isSub = true;
   WT.root = '/';
   // WT.page('/shop?x=1') -> '/shop?x=1' ; WT.page('index.html') -> '/'. Accepts names with or without .html.
+
+  // ── Arrival dates ("arrives N to M days after you order") ──────────────────────
+  // Products store a number of DAYS, so every customer sees THEIR OWN dates counted from the day they order. Dates are plain
+  // 'YYYY-MM-DD' strings in Uganda's time zone, the same rule the server uses when it saves the promise on an order.
+  WT.today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  WT.addDays = (ymd, n) => { const [y, m, d] = String(ymd).split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+  const hasDays = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  WT.arrival = (minDays, maxDays, from) => {
+    if (!hasDays(minDays) && !hasDays(maxDays)) return null;
+    const lo = hasDays(minDays) ? Number(minDays) : Number(maxDays), hi = Math.max(lo, hasDays(maxDays) ? Number(maxDays) : lo), day = from || WT.today();
+    return { from: WT.addDays(day, lo), to: WT.addDays(day, hi), minDays: lo, maxDays: hi };
+  };
+  // Products in a cart: the order arrives together, when its slowest item does. Items with no delivery time do not delay it.
+  WT.arrivalFor = (products, from) => {
+    const timed = products.filter((p) => p && (hasDays(p.leadMinDays) || hasDays(p.leadMaxDays)));
+    if (!timed.length) return null;
+    const lo = Math.max(...timed.map((p) => (hasDays(p.leadMinDays) ? Number(p.leadMinDays) : Number(p.leadMaxDays))));
+    const hi = Math.max(...timed.map((p) => (hasDays(p.leadMaxDays) ? Number(p.leadMaxDays) : Number(p.leadMinDays))));
+    return WT.arrival(lo, Math.max(lo, hi), from);
+  };
+  // "Tue 5 Jan", or "Tue 5 Jan 2027" when the year matters. Works on the date itself, so the visitor's own time zone never shifts it.
+  const fmtDay = (ymd, withYear) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC', ...(withYear ? { year: 'numeric' } : {}) });
+  WT.fmtDay = fmtDay;
+  // "Tue 5 Jan to Wed 20 Jan" (one date when they are the same day). Years are added only when the window crosses a year or is not this year.
+  WT.fmtWindow = (w, joiner) => {
+    if (!w) return '';
+    const yr = WT.today().slice(0, 4), y = w.from.slice(0, 4) !== yr || w.to.slice(0, 4) !== yr;
+    return w.from === w.to ? fmtDay(w.from, y) : `${fmtDay(w.from, y)} ${joiner || '–'} ${fmtDay(w.to, y)}`;
+  };
+  WT.arrivalSentence = (w) => (!w ? '' : w.from === w.to ? `Arrives on ${fmtDay(w.from, w.from.slice(0, 4) !== WT.today().slice(0, 4))}` : `Arrives between ${WT.fmtWindow(w, 'and')}`);
+  // "15 to 30 days", "7 days", "same day"
+  WT.leadWords = (w) => (!w ? '' : w.minDays === 0 && w.maxDays === 0 ? 'same day' : w.minDays === w.maxDays ? `${w.maxDays} day${w.maxDays === 1 ? '' : 's'}` : `${w.minDays} to ${w.maxDays} days`);
+
   WT.page = (file) => {
     const m = /^\/?(?:pages\/)?([^?#]*?)(?:\.html)?([?#].*)?$/.exec(String(file || ''));
     const base = m && m[1] !== 'index' ? m[1] : '';

@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { promisify } = require('util');
 const { pool } = require('../db');
 const { createCache } = require('./cache');
+const catalogSettings = require('./catalogSettings');
 
 const gzip = promisify(zlib.gzip);
 const brotli = promisify(zlib.brotliCompress);
@@ -37,6 +38,8 @@ function toClient(row, opts = {}) {
     shortDescription: row.short_description || '',
     price: Number(row.price), originalPrice: row.original_price !== null && row.original_price !== undefined ? Number(row.original_price) : null,
     images: (row.images || []).slice(0, slim ? 8 : 12), videos: row.videos || [], stock: row.stock, leadTime: row.lead_time || '',
+    leadMinDays: row.lead_min_days === null || row.lead_min_days === undefined ? null : Number(row.lead_min_days),
+    leadMaxDays: row.lead_max_days === null || row.lead_max_days === undefined ? null : Number(row.lead_max_days),
     rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : 0, reviewCount: row.review_count || 0,
     badges: row.badges || [], features: slim ? (row.features || []).slice(0, 6) : (row.features || []),
     featured: row.featured, status: row.status, dateAdded: row.date_added, dateUpdated: row.date_updated,
@@ -57,7 +60,7 @@ const discountPct = (p) => (p.originalPrice && Number(p.originalPrice) > Number(
 
 // ── Building the bundle ─────────────────────────────────────────────────────
 const ROW_SQL = `SELECT id, name, sku, brand, category, left(description, 600) AS description, short_description, price, original_price,
-                        images, videos, stock, lead_time, rating, review_count, badges, features, featured, status, date_added, date_updated
+                        images, videos, stock, lead_time, lead_min_days, lead_max_days, rating, review_count, badges, features, featured, status, date_added, date_updated
                    FROM products WHERE status = 'active' ORDER BY date_added DESC, id DESC`;
 const STAMP_SQL = `SELECT count(*)::int AS n, coalesce(max(date_updated), 'epoch'::timestamptz) AS u,
                           coalesce(sum(review_count), 0)::bigint AS r, coalesce(sum((rating * 100)::int), 0)::bigint AS s
@@ -68,7 +71,7 @@ let checkedAt = 0;       // when we last asked the database whether it changed
 let building = null;     // a build in progress (shared by everyone who asks meanwhile)
 let forceNext = false;   // set by invalidate(): rebuild without comparing stamps
 
-async function build(stamp) {
+async function build(stamp, newDays) {
   const { rows } = await pool.query(ROW_SQL);
   const items = rows.map((r) => toClient(r, { slim: true }));
   // The copy sent to browsers: featured / best sellers / in-stock first if it has to be cut to LIST_MAX.
@@ -78,8 +81,8 @@ async function build(stamp) {
     const rank = (p) => (p.featured ? 4 : 0) + ((p.badges || []).includes('bestseller') ? 2 : 0) + (p.stock !== 'out-of-stock' ? 1 : 0);
     list = [...items].sort((a, b) => rank(b) - rank(a)).slice(0, LIST_MAX);
   }
-  const payload = { version: '', total: items.length, truncated, slim: true, products: list };
-  const hash = crypto.createHash('sha1').update(JSON.stringify(list)).digest('hex');
+  const payload = { version: '', total: items.length, truncated, slim: true, newDays, products: list };
+  const hash = crypto.createHash('sha1').update(JSON.stringify(list) + '|' + newDays).digest('hex');
   payload.version = `${hash.slice(0, 10)}-${items.length}`;
   const json = JSON.stringify(payload);
   const buf = Buffer.from(json);
@@ -99,7 +102,7 @@ async function build(stamp) {
   // Product order the search engines prefer: featured first, then most recently updated.
   const seoRows = [...rows].sort((a, b) => (Number(b.featured) - Number(a.featured)) || (new Date(b.date_updated) - new Date(a.date_updated)));
   return {
-    stamp, builtAt: Date.now(), rows, seoRows, items, meta, facets, version: payload.version, total: items.length, truncated,
+    stamp, newDays, builtAt: Date.now(), rows, seoRows, items, meta, facets, version: payload.version, total: items.length, truncated,
     list: { json: buf, gzip: gz, br, etag: `"${hash.slice(0, 20)}"`, bytes: buf.length },
     html: new Map(),   // rendered HTML fragments for this exact catalogue (see seo.js), dropped with the bundle
   };
@@ -112,12 +115,12 @@ async function get() {
   if (building) return building;
   building = (async () => {
     try {
-      const { rows } = await pool.query(STAMP_SQL);
+      const [{ rows }, settings] = await Promise.all([pool.query(STAMP_SQL), catalogSettings.get()]);
       const s = rows[0];
-      const stamp = `${s.n}|${new Date(s.u).getTime()}|${s.r}|${s.s}`;
+      const stamp = `${s.n}|${new Date(s.u).getTime()}|${s.r}|${s.s}|${settings.newDays}`;
       checkedAt = Date.now();
       const stale = !bundle || forceNext || stamp !== bundle.stamp || Date.now() - bundle.builtAt >= HARD_TTL_MS;
-      if (stale) { forceNext = false; bundle = await build(stamp); }
+      if (stale) { forceNext = false; bundle = await build(stamp, settings.newDays); }
       return bundle;
     } catch (e) {
       if (bundle) { checkedAt = Date.now(); return bundle; }   // database hiccup: keep serving the last good catalogue
@@ -168,7 +171,7 @@ const SORTS = {
 };
 
 function query(b, f = {}) {
-  const key = 'q:' + JSON.stringify([f.q, f.category, f.collection, f.sort, f.min, f.max, f.instock, f.brands, f.offset, f.limit]);
+  const key = 'q:' + JSON.stringify([f.q, f.category, f.collection, f.sort, f.min, f.max, f.instock, f.brands, f.offset, f.limit, f.collection === 'new' ? Math.floor(Date.now() / 3600000) : 0]);   // "new" ages with time
   const hit = b.html.get(key);
   if (hit) return hit;                                     // same search again for this catalogue version: reuse the answer
   const words = String(f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -179,7 +182,7 @@ function query(b, f = {}) {
   for (let i = 0; i < b.items.length; i++) {
     const p = b.items[i], m = b.meta[i];
     if (cat && m.cat !== cat) continue;
-    if (f.collection === 'new' && !(p.badges || []).includes('new')) continue;
+    if (f.collection === 'new' && !catalogSettings.isNew(p, b.newDays)) continue;
     if (f.collection === 'bestseller' && !(p.badges || []).includes('bestseller')) continue;
     if (f.collection === 'sale' && m.disc <= 0) continue;
     if (f.instock && (p.stock === 'out-of-stock' || p.stock === 'pre-order')) continue;

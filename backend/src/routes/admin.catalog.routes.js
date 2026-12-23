@@ -105,11 +105,13 @@ router.post('/storage/migrate', (req, res) => {
 });
 
 // ── Settings: store details, delivery & payments, delivery templates ─────
-const SECTIONS = ['store', 'shipping', 'delivery_templates'];
+const SECTIONS = ['store', 'shipping', 'delivery_templates', 'catalog'];
+const catalogSettings = require('../lib/catalogSettings');
 router.get('/settings/:section', async (req, res) => {
   const s = req.params.section;
   if (!SECTIONS.includes(s)) return res.status(404).json({ error: 'Unknown settings section' });
   try {
+    if (s === 'catalog') return res.json({ value: await catalogSettings.get(), defaults: catalogSettings.DEFAULTS });
     if (s === 'shipping') return res.json({ value: await getShopConfig(), defaults: DEFAULTS });
     if (s === 'delivery_templates') return res.json({ value: await getDeliveryTemplates(), defaults: DEFAULT_TEMPLATES });
     res.json({ value: await getStoreForAdmin() });
@@ -153,6 +155,7 @@ router.put('/settings/:section', async (req, res) => {
   const s = req.params.section;
   if (!SECTIONS.includes(s)) return res.status(404).json({ error: 'Unknown settings section' });
   try {
+    if (s === 'catalog') { const v = await catalogSettings.save(req.body); catalog.invalidate(); return res.json({ ok: true, value: v }); }
     const value = cleanSettings(s, req.body);
     await pool.query(`INSERT INTO site_settings (key, value, updated_at) VALUES ($1,$2,now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [s, JSON.stringify(value)]);
     if (s === 'store') clearStoreCache();

@@ -25,6 +25,7 @@
       <div class="order-no"><span id="ono">${escapeHTML(o.orderNumber)}</span><button id="copy-ono" aria-label="Copy order number"><i class="fa-regular fa-copy"></i></button></div>
     </div>
     ${data.quote ? '<div class="callout"><i class="fa-solid fa-truck"></i><span>We will confirm your delivery fee and show it on your tracking page before anything is paid.</span></div>' : ''}
+    ${o.estArrival ? `<div class="callout"><i class="fa-solid fa-calendar-check"></i><span><b>${escapeHTML(WT.arrivalSentence(o.estArrival))}.</b> This is the window we promised when you ordered. We will confirm the exact day on your tracking page.</span></div>` : ''}
     <div class="panel"><h2>What happens next</h2><ul class="next-steps">
       <li><i class="fa-solid fa-circle-check"></i><div><b>We confirm your order</b><br><span class="text-muted">We check stock and set your delivery date. You will see every update on your tracking page.</span></div></li>
       ${pay.length ? `<li><i class="${ic(pay[0])}"></i><div><b>${pay[1]}</b><br><span class="text-muted">${pay[2]}</span></div></li>` : ''}

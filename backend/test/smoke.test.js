@@ -59,3 +59,25 @@ test('responses carry security and rate-limit headers', async () => {
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   assert.ok(r.headers.get('x-ratelimit-limit'));
 });
+
+test('every page has its own share picture that really loads', async () => {
+  const seen = new Set();
+  for (const page of ['/', '/shop', '/login', '/register', '/about', '/contact', '/faq', '/shipping']) {
+    const html = await (await get(page, { headers: { 'Accept-Encoding': 'identity' } })).text();
+    const m = /property="og:image" content="([^"]+)"/.exec(html); assert.ok(m, page + ' has og:image');
+    const img = await fetch(m[1].replace('&amp;', '&'));
+    assert.equal(img.status, 200, page + ' image loads'); assert.match(img.headers.get('content-type'), /image\/jpeg/);
+    const bytes = (await img.arrayBuffer()).byteLength; assert.ok(bytes > 10000 && bytes < 300 * 1024, `${page} image is ${bytes} bytes (WhatsApp needs under ~300 KB)`);
+    seen.add(m[1].split('?')[0]);
+  }
+  assert.equal(seen.size, 8, 'each of the 8 pages has a different picture');
+});
+
+test('friendly sign-up / sign-in addresses redirect', async () => {
+  const a = await get('/signup?ref=wa'); assert.equal(a.status, 301); assert.match(a.headers.get('location'), /\/register\?ref=wa$/);
+  const b = await get('/signin'); assert.equal(b.status, 301); assert.match(b.headers.get('location'), /\/login$/);
+});
+
+test('unknown category pictures fall back safely', async () => {
+  const r = await get('/share/category/no-such-category.jpg'); assert.equal(r.status, 302);
+});

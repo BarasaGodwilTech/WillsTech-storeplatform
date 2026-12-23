@@ -6,6 +6,7 @@ const { rateLimit } = require('../middleware/rateLimit');
 const { getShopConfig, deliveryFor, evaluateCoupon } = require('../shopConfig');
 const { adjustStock } = require('../lib/stock');
 const catalog = require('../lib/catalog');
+const { orderWindow } = require('../lib/delivery');
 const { createCache } = require('../lib/cache');
 
 const router = express.Router();
@@ -45,6 +46,7 @@ function toClientOrder(row, admin) {
     riderName: row.rider_name,
     riderPhone: row.rider_phone,
     deliveryFeePending: !!row.delivery_fee_pending,
+    estArrival: row.est_arrival_from ? { from: dateOnly(row.est_arrival_from), to: dateOnly(row.est_arrival_to) } : null,
     paymentStatus: row.payment_status || 'unpaid',
     paidAt: row.paid_at,
     ...(admin ? { paymentRef: row.payment_ref, internalNote: row.internal_note } : {}),   // staff-only
@@ -74,6 +76,7 @@ function toPublicOrder(row) {
     riderName: row.rider_name,
     riderPhone: row.rider_phone,
     deliveryFeePending: !!row.delivery_fee_pending,
+    estArrival: row.est_arrival_from ? { from: dateOnly(row.est_arrival_from), to: dateOnly(row.est_arrival_to) } : null,
   };
 }
 
@@ -120,7 +123,7 @@ router.post('/', requireAuth, async (req, res) => {
     await client.query('BEGIN'); began = true;
     // Lock the products while stock is checked and reduced, so two people cannot buy the last unit at once.
     const { rows: prodRows } = await client.query(
-      `SELECT id, name, sku, price, images, stock, stock_qty FROM products WHERE id = ANY($1::bigint[]) AND status = 'active' FOR UPDATE`, [ids]);
+      `SELECT id, name, sku, price, images, stock, stock_qty, lead_min_days, lead_max_days FROM products WHERE id = ANY($1::bigint[]) AND status = 'active' FOR UPDATE`, [ids]);
     const byId = new Map(prodRows.map((p) => [Number(p.id), p]));
 
     const wanted = new Map();   // merge duplicate lines
@@ -135,7 +138,8 @@ router.post('/', requireAuth, async (req, res) => {
       if (!p) return fail(400, 'One or more items are unavailable. Please review your cart.');
       if (p.stock === 'out-of-stock') return fail(400, `${p.name} is out of stock`);
       if (p.stock_qty !== null && p.stock !== 'pre-order' && qty > p.stock_qty) return fail(400, p.stock_qty > 0 ? `Only ${p.stock_qty} of ${p.name} left. Please lower the quantity.` : `${p.name} is out of stock`);
-      verifiedItems.push({ productId: Number(p.id), name: p.name, sku: p.sku || null, price: Number(p.price), quantity: qty, image: (p.images && p.images[0]) || null });
+      verifiedItems.push({ productId: Number(p.id), name: p.name, sku: p.sku || null, price: Number(p.price), quantity: qty, image: (p.images && p.images[0]) || null,
+        ...(p.lead_min_days !== null || p.lead_max_days !== null ? { leadMinDays: p.lead_min_days, leadMaxDays: p.lead_max_days } : {}) });
     }
     const subtotal = verifiedItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
@@ -159,14 +163,15 @@ router.post('/', requireAuth, async (req, res) => {
     const safeAddress = { street: clean(address.street, 300), city: clean(address.city, 100) || delivery.zone.name, landmark: clean(address.landmark, 200), ...(pin || {}) };
 
     await adjustStock(client, verifiedItems, -1);
+    const promised = orderWindow(verifiedItems);   // the arrival dates this customer was shown, fixed at the moment of ordering
     const { rows } = await client.query(
       `INSERT INTO orders
         (user_id, customer_name, customer_email, customer_phone, items, subtotal, total,
-         shipping_address, payment_method, notes, order_number, delivery_zone, delivery_fee, discount, coupon_code, delivery_fee_pending)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+         shipping_address, payment_method, notes, order_number, delivery_zone, delivery_fee, discount, coupon_code, delivery_fee_pending, est_arrival_from, est_arrival_to)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
       [req.user && req.user.role !== 'admin' ? req.user.id : null, customerName, customerEmail, customerPhone,
         JSON.stringify(verifiedItems), subtotal, total, JSON.stringify(safeAddress), paymentMethod,
-        clean(notes, 1000), orderNumber, delivery.zone.name, delivery.fee, discount, appliedCode, delivery.quote]);
+        clean(notes, 1000), orderNumber, delivery.zone.name, delivery.fee, discount, appliedCode, delivery.quote, promised ? promised.from : null, promised ? promised.to : null]);
     await addEvent(client, rows[0].id, 'pending', 'Order placed');
     await client.query('COMMIT'); began = false;
     catalog.invalidate(); countsCache.clear();   // stock changed

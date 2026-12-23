@@ -11,11 +11,12 @@
     if (o.status === 'cancelled') return '';
     const day = o.deliveryDate ? new Date(o.deliveryDate + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
     const rows = [];
+    if (o.estArrival && o.status !== 'completed') rows.push(`<div class="sum-row"><span>Promised arrival</span><b>${escapeHTML(WT.fmtWindow(o.estArrival))}</b></div>`);
     if (day) rows.push(`<div class="sum-row"><span>Delivery date</span><b>${escapeHTML(day)}${o.deliveryWindow ? ', ' + escapeHTML(o.deliveryWindow) : ''}</b></div>`);
     if (o.riderName) rows.push(`<div class="sum-row"><span>Rider</span><b>${escapeHTML(o.riderName)}${o.riderPhone ? ` · <a href="tel:${escapeHTML(o.riderPhone)}">${escapeHTML(o.riderPhone)}</a>` : ''}</b></div>`);
     const note = o.deliveryNote ? `<p style="margin:12px 0 0">${escapeHTML(o.deliveryNote)}</p>` : '';
     const fee = o.deliveryFeePending ? '<p class="text-muted" style="margin:12px 0 0">We are working out your delivery fee and will show it here before you pay.</p>' : '';
-    const wait = !day && o.status !== 'completed' ? '<p class="text-muted" style="margin:0">We are planning your delivery. The date will appear here as soon as it is set.</p>' : '';
+    const wait = !day && !o.estArrival && o.status !== 'completed' ? '<p class="text-muted" style="margin:0">We are planning your delivery. The date will appear here as soon as it is set.</p>' : '';
     if (!rows.length && !note && !fee && !wait) return '';
     return `<div class="panel"><h2><i class="fa-solid fa-truck-fast"></i> Delivery</h2>${rows.join('')}${note}${fee}${wait}</div>`;
   }

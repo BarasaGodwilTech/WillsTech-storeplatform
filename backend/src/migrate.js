@@ -275,6 +275,12 @@ CREATE INDEX IF NOT EXISTS idx_reviews_created ON reviews(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON contact_messages(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
 
+-- Delivery window per product ("arrives 15 to 30 days after ordering"), and the window each order was promised.
+ALTER TABLE products ADD COLUMN IF NOT EXISTS lead_min_days INTEGER;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS lead_max_days INTEGER;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS est_arrival_from DATE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS est_arrival_to DATE;
+
 -- Hero banner on the home page: the admin controls the slides (video, image or product), their order and visibility.
 CREATE TABLE IF NOT EXISTS hero_slides (
   id           BIGSERIAL PRIMARY KEY,
@@ -345,6 +351,21 @@ async function run() {
         [kind, x ? x[0] : null, x ? x[1] : null, x ? x[2] : null, x ? x[3] : null, (i + 1) * 10]);
     }
     console.log('[migrate] Hero banner slides created from the current home page.');
+  });
+
+  // Existing free-text lead times such as "3-5 days" or "2 to 3 weeks" become real day ranges (the text is kept as a note).
+  await once('lead-days-from-text-v1', async () => {
+    const { rows } = await pool.query(`SELECT id, lead_time FROM products WHERE lead_time IS NOT NULL AND lead_time <> '' AND lead_min_days IS NULL`);
+    let n = 0;
+    for (const r of rows) {
+      const m = /(\d{1,3})\s*(?:-|–|—|to)\s*(\d{1,3})\s*(day|week)/i.exec(r.lead_time) || /(\d{1,3})\s*(day|week)/i.exec(r.lead_time);
+      if (!m) continue;
+      const unit = String(m[m.length - 1]).toLowerCase().startsWith('week') ? 7 : 1;
+      const lo = Number(m[1]) * unit, hi = (m.length === 4 ? Number(m[2]) : Number(m[1])) * unit;
+      if (lo > 365 || hi > 365 || hi < lo) continue;
+      await pool.query('UPDATE products SET lead_min_days = $1, lead_max_days = $2 WHERE id = $3', [lo, hi, r.id]); n++;
+    }
+    if (n) console.log(`[migrate] Converted ${n} product lead time(s) from text to day ranges.`);
   });
 
   // Optional, helps admin search on very large catalogues. Skipped quietly where the database does not allow extensions.

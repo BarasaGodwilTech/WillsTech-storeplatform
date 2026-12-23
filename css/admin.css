@@ -148,3 +148,8 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--hover)}td b,td strong
 .pitem{display:flex;align-items:center;gap:10px;text-align:left;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.pitem:hover{background:var(--hover)}.pitem img{width:36px;height:36px;border-radius:8px;object-fit:cover}
 .chk{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
 @media(max-width:720px){.hrow{flex-wrap:wrap}.hacts{width:100%;justify-content:flex-end}.hthumb{width:72px;height:48px}}
+
+/* Delivery time editor */
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden;margin-bottom:12px}.seg button{padding:8px 14px;background:var(--card);font-weight:600;font-size:13px;color:var(--t2)}
+.seg button.on{background:var(--ink);color:var(--tinv)}.dprev{margin:4px 0 12px;padding:12px 14px;border-radius:10px;background:var(--surface);font-size:13.5px;line-height:1.7;color:var(--t2)}
+.dprev.bad{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}.dprev b{color:var(--t1)}

@@ -50,7 +50,7 @@
 
   function productSlide(p, i) {
     const pct = Products.discountPct(p);
-    const label = pct >= 20 ? `Deal · save ${pct}%` : (p.badges || []).includes('bestseller') ? 'Best seller' : (p.badges || []).includes('new') ? 'New arrival' : WT.cap(p.category || 'Featured');
+    const label = pct >= 20 ? `Deal · save ${pct}%` : (p.badges || []).includes('bestseller') ? 'Best seller' : Products.isNew(p) ? 'New arrival' : WT.cap(p.category || 'Featured');
     const img = (p.images || [])[0] || '';
     const chips = chipsFor(p).map((c, k) => `<span class="hs-chip c${k + 1}">${escapeHTML(c)}</span>`).join('');
     const name = shortName(p.name);

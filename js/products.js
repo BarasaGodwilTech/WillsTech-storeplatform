@@ -83,7 +83,9 @@ const Products = {
     try {
       const base = typeof window.API_BASE === 'string' ? window.API_BASE : '/api';
       const res = await fetch(`${base}/products`, { cache: 'no-cache' });   // always ask the server first (a quick 304 when unchanged)
-      if (res.ok) { const data = await res.json(); if (Array.isArray(data.products)) { this.version = data.version || res.headers.get('X-Catalog-Version') || null; this.truncated = !!data.truncated; this.total = data.total || data.products.length;
+      if (res.ok) { const data = await res.json(); if (Array.isArray(data.products)) { this.version = data.version || res.headers.get('X-Catalog-Version') || null;
+        if (typeof data.newDays === 'number') { this.newDays = data.newDays; try { localStorage.setItem('wt-new-days', String(data.newDays)); } catch (e) { /* ignore */ } }
+        this.truncated = !!data.truncated; this.total = data.total || data.products.length;
         this._facets = null;
         if (this.truncated) { try { const f = await (await fetch(`${base}/products/facets`)).json(); if (f && f.categories) this._facets = f; } catch (e) { /* counts fall back to what is loaded */ } }
         return data.products; } }
@@ -97,6 +99,14 @@ const Products = {
   },
 
   // ── Queries ────────────────────────────────────────────
+  // "New" is automatic: a product counts as new for `newDays` days after it was added (the owner sets the number; 0 means "use the manual badge").
+  newDays: (() => { try { const v = localStorage.getItem('wt-new-days'); const n = Number(v); return v !== null && Number.isFinite(n) ? n : 14; } catch (e) { return 14; } })(),
+  isNew(p) {
+    if (this.newDays > 0) { const t = new Date(p.dateAdded || 0).getTime(); return t > 0 && Date.now() - t < this.newDays * 86400000; }
+    return (p.badges || []).includes('new');
+  },
+  // The dates a customer ordering today is promised, or null when the product has no delivery time set.
+  arrival(p, from) { return p ? WT.arrival(p.leadMinDays, p.leadMaxDays, from) : null; },
   active() { return this.allProducts.filter((p) => p.status === 'active'); },
   getProductById(id) { return this.allProducts.find((p) => String(p.id) === String(id)); },
   filterByCategory(category, source) { const pool = source || this.allProducts; return pool.filter((p) => p.category && p.category.toLowerCase() === String(category).toLowerCase()); },
@@ -147,7 +157,7 @@ const Products = {
     else {
       if (pct > 0) badges.push(`<span class="badge badge-flame">−${pct}%</span>`);
       if ((p.badges || []).includes('bestseller')) badges.push('<span class="badge badge-sun"><i class="fa-solid fa-fire"></i> Best seller</span>');
-      else if ((p.badges || []).includes('new')) badges.push('<span class="badge badge-ink">New</span>');
+      else if (this.isNew(p)) badges.push('<span class="badge badge-ink">New</span>');
       if (p.stock === 'limited') badges.push('<span class="badge badge-soft">Low stock</span>');
       if (p.stock === 'pre-order') badges.push('<span class="badge badge-soft">Pre-order</span>');
     }

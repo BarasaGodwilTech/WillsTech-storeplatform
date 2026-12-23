@@ -782,3 +782,11 @@ a.contact-card:hover { transform: translateY(-2px); border-color: var(--text-pri
   .seo-name { font-size: 13.5px; }
   .seo-price { font-size: 13.5px; }
 }
+
+/* Arrival window: "Arrives between Tue 5 Jan and Wed 20 Jan" */
+.arrival-box { display: flex; gap: 12px; align-items: flex-start; margin: 14px 0 4px; padding: 14px 16px; border-radius: var(--radius-md, 14px); background: color-mix(in srgb, var(--success, #1fa855) 10%, var(--bg-card, #fff)); border: 1px solid color-mix(in srgb, var(--success, #1fa855) 35%, transparent); }
+.arrival-box > i { color: var(--success, #1fa855); font-size: 1.25rem; margin-top: 2px; }
+.arrival-box b { display: block; font-size: 1.02rem; color: var(--text-primary); }
+.arrival-box span { display: block; margin-top: 2px; font-size: 0.88rem; color: var(--text-secondary); line-height: 1.45; }
+.cart-arrival { margin-top: 6px; font-size: 0.86rem; color: var(--success-dark, #14804a); font-weight: 600; }
+.cart-arrival i { margin-right: 4px; }

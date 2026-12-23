@@ -42,9 +42,18 @@
     document.head.appendChild(ld);
   }
 
+  // "Arrives between Tue 5 Jan and Wed 20 Jan": counted from TODAY, so a customer ordering next week sees dates a week later.
+  function arrivalHTML() {
+    const w = Products.arrival(product);
+    if (!w || Products.isOut(product)) return '';
+    const how = w.maxDays === 0 ? 'Same-day delivery' : `${WT.leadWords(w)} after you order`;
+    const note = product.leadTime ? ` · ${escapeHTML(product.leadTime)}` : '';
+    return `<div class="arrival-box"><i class="fa-solid fa-calendar-check"></i><div><b>${escapeHTML(WT.arrivalSentence(w))}</b><span>${escapeHTML(how)}${note}. Dates are counted from the day you order.</span></div></div>`;
+  }
+
   function stockHTML() {
     return { 'in-stock': '<span class="stock in"><i class="fa-solid fa-circle"></i> In stock, ships from Kampala</span>', limited: '<span class="stock low"><i class="fa-solid fa-circle"></i> Low stock, order soon</span>',
-      'pre-order': '<span class="stock pre"><i class="fa-solid fa-circle"></i> ' + escapeHTML(product.leadTime || 'Pre-order. We will show the arrival date on your order') + '</span>', 'out-of-stock': '<span class="stock out"><i class="fa-solid fa-circle"></i> Sold out</span>' }[product.stock] || '';
+      'pre-order': '<span class="stock pre"><i class="fa-solid fa-circle"></i> ' + escapeHTML(Products.arrival(product) ? 'Pre-order' : (product.leadTime || 'Pre-order. We will show the arrival date on your order')) + '</span>', 'out-of-stock': '<span class="stock out"><i class="fa-solid fa-circle"></i> Sold out</span>' }[product.stock] || '';
   }
 
   // YouTube and Vimeo links must be shown in their own player (an <iframe>); only real video files go in a <video> tag.
@@ -77,7 +86,7 @@
     <div class="pdp">
       <div class="gallery">
         <div class="gallery-main" id="g-main" aria-roledescription="carousel" aria-label="Product photos">
-          <div class="badges">${pct > 0 ? `<span class="badge badge-flame">−${pct}%</span>` : ''}${(p.badges || []).includes('bestseller') ? '<span class="badge badge-sun"><i class="fa-solid fa-fire"></i> Best seller</span>' : ''}</div>
+          <div class="badges">${pct > 0 ? `<span class="badge badge-flame">−${pct}%</span>` : ''}${Products.isNew(p) ? '<span class="badge badge-ink">New</span>' : ''}${(p.badges || []).includes('bestseller') ? '<span class="badge badge-sun"><i class="fa-solid fa-fire"></i> Best seller</span>' : ''}</div>
           ${media.length > 1 ? '<button class="gallery-nav prev" id="g-prev" aria-label="Previous photo"><i class="fa-solid fa-chevron-left"></i></button><button class="gallery-nav next" id="g-next" aria-label="Next photo"><i class="fa-solid fa-chevron-right"></i></button>' : ''}
           <div id="g-view" style="display:contents"></div>
         </div>
@@ -90,6 +99,7 @@
         ${p.rating && p.reviewCount > 0 ? `<div class="pdp-rating">${WT.stars(p.rating)}<b>${Number(p.rating).toFixed(1)}</b><a href="#reviews" data-tab="reviews">${p.reviewCount || 0} reviews</a></div>` : ''}
         <div class="pdp-price"><strong>${formatPrice(p.price)}</strong>${pct > 0 ? `<s>${formatPrice(p.originalPrice)}</s><span class="badge badge-flame">Save ${formatPrice(p.originalPrice - p.price)}</span>` : ''}</div>
         ${stockHTML()}
+        ${arrivalHTML()}
         ${lead ? `<p class="pdp-lead">${escapeHTML(lead)}</p>` : ''}
         ${features.length ? `<ul class="why">${features.slice(0, 3).map((f) => `<li><i class="fa-solid fa-circle-check"></i><span>${escapeHTML(f)}</span></li>`).join('')}</ul>` : ''}
         ${specs.length ? `<div class="keyspecs">${specs.slice(0, 4).map(([k, v]) => `<div class="keyspec"><small>${escapeHTML(humanize(k))}</small><b>${escapeHTML(typeof v === 'object' ? '' : String(v).slice(0, 38))}</b></div>`).join('')}</div>` : ''}

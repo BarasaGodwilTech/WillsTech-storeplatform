@@ -39,3 +39,9 @@ banner driven through a DOM (jsdom) against the live server.
 **Not** tested here: a real browser (visual look on phones, video playback), Google's real sign-in (the Google script was stubbed, so please
 try "Continue with Google" once on the live site), Cloudflare R2 uploads, email delivery, and your actual server/network. Please click
 through the new Home banner screen and the home page on a phone after deploying.
+
+## Added with the delivery-window and share-picture update
+- [ ] After deploying, refresh the link preview in Facebook's Sharing Debugger and test a link in WhatsApp (see WHATS_NEW.md, "Checking the previews").
+- [ ] Open a product, set a delivery time of 15 to 30 days, and confirm the dates on the product page, the cart and a test order's tracking page.
+- [ ] Share `/login`, `/shop` and a category such as `/shop/phones` in WhatsApp to confirm each shows its own picture.
+- Not tested here: a real phone's WhatsApp / Facebook rendering of the new pictures (the files, tags and sizes were verified, under 85 KB each).

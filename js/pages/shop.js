@@ -35,7 +35,7 @@
 
   function matches(p) {
     if (state.category && slug(p.category) !== slug(state.category)) return false;
-    if (state.collection === 'new' && !(p.badges || []).includes('new')) return false;
+    if (state.collection === 'new' && !Products.isNew(p)) return false;
     if (state.collection === 'bestseller' && !(p.badges || []).includes('bestseller')) return false;
     if (state.collection === 'sale' && Products.discountPct(p) <= 0) return false;
     if (state.instock && (Products.isOut(p) || p.stock === 'pre-order')) return false;

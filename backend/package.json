@@ -16,13 +16,15 @@
     "seed:force": "node src/seed.js --force",
     "start:cluster": "node cluster.js",
     "smoke": "node --test test/smoke.test.js",
-    "loadtest": "node scripts/loadtest.js"
+    "loadtest": "node scripts/loadtest.js",
+    "og": "node scripts/make-og-images.js"
   },
   "engines": {
     "node": ">=18.0.0"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1173.0",
+    "@resvg/resvg-js": "^2.6.2",
     "bcryptjs": "^2.4.3",
     "compression": "^1.8.2",
     "cookie-parser": "^1.4.6",
@@ -34,6 +36,7 @@
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.10.1",
+    "opentype.js": "^2.0.2",
     "pg": "^8.11.5",
     "sharp": "^0.35.5"
   }

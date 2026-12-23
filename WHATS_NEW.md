@@ -59,3 +59,47 @@ secure flow. The divider now simply says "or".
 
 ## Tests included
 `npm run smoke` (8 checks against a running site), `npm run loadtest -- http://localhost:4000 100 15`.
+
+---
+
+# Update 2: automatic "New", delivery windows, better share images
+
+## Automatic "New" badge
+* A product is marked **New** by itself for a number of days after you add it (default **14**). It disappears on its own.
+* Change the number in **Admin → Products** (the yellow bar above the table). `0` switches it off, and then only the hand-typed
+  `new` badge counts. When the automatic rule is on, the hand-typed `new` badge is ignored, so old products never stay "New" forever.
+* Editing a product shows when its New period ends. Tick **"Show as New again"** to restart it from today (for example after restocking).
+* Applies everywhere: product cards, the product page, the **New in** filter, and the shop's "New arrivals".
+
+## Delivery windows ("Arrives between 6 Jan and 21 Jan")
+* In the product editor there is a new **Delivery time** section. Enter **days after the customer orders** (for example 15 to 30),
+  or choose **"I know the dates"** and pick calendar dates: they are converted to days counted from today.
+* Customers see **their own dates**, counted from the day they order. Someone ordering today sees 6 to 21 Jan; someone ordering a
+  week later sees 13 to 28 Jan, from the same product. The editor previews both while you type.
+* Shown on the product page, on every cart line, and as **Estimated arrival** in the cart and checkout (the slowest item sets the
+  date, because the order arrives together).
+* The window shown at checkout is **saved on the order**, so it stays fixed even if you change the product's delivery time later. It
+  appears on the confirmation page, the tracking page and in the admin order drawer ("Promised arrival").
+* Existing text such as "3-5 days" or "2-3 weeks" was converted into day ranges automatically (the text is kept as a note).
+* Dates use Uganda time and calendar days (weekends count). A single number (for example just "7") gives one arrival date.
+
+## Share pictures for WhatsApp, Facebook, X and LinkedIn
+* New design: big readable headline (legible even as a small phone thumbnail), your real product photos, brand colours.
+* **Every page has its own picture**: home, shop, login, register, about, contact, FAQ, shipping, returns, track order, wishlist,
+  cart, account, privacy, terms and cookies. Files are in `IMAGES/og/`.
+* **Every shop category gets its own picture automatically** (`/shop/phones` shows "Phones in Uganda" with phone photos). They are drawn
+  from your live catalogue, so a new category needs no work.
+* Product links keep their existing product-photo card.
+* `/signup`, `/sign-up`, `/join` now go to `/register`, and `/signin`, `/sign-in` go to `/login` (tracking parameters are kept).
+* To reword a card or change the products shown, edit `backend/scripts/make-og-images.js` and run `npm run og`, then upload `IMAGES/og`.
+
+### Checking the previews (important)
+WhatsApp, Facebook and others **remember** a link's preview. After deploying:
+1. Open the **Facebook Sharing Debugger** (developers.facebook.com/tools/debug), paste your link and press **Scrape Again**.
+2. WhatsApp keeps its own copy for a few days. To see the new picture straight away, share the link with something extra on the end,
+   for example `https://willstech.store/?v=2`.
+3. Picture files change name/version automatically when re-made, so this is only needed once.
+
+## Upgrading
+Run the migration (it adds the delivery columns and converts old lead-time text), then restart. Your cron command does both:
+`npm install --omit=dev && npm run migrate && pm2 restart willstech --update-env`. The new share-image tools install with `npm install`.
