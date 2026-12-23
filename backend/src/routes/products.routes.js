@@ -49,6 +49,7 @@ function clean(body) {
     leadMinDays: lead ? lead.min : null, leadMaxDays: lead ? lead.max : null, restartNew: b.restartNew === true,
     badges: strList(b.badges, 6, 30).map((x) => x.toLowerCase().replace(/[^a-z-]/g, '')).filter(Boolean),
     features: strList(b.features, 20, 160), specifications: specs,
+    paymentRule: b.paymentRule === 'instant' ? 'instant' : 'delivery',
     featured: !!b.featured, status: b.status === 'inactive' ? 'inactive' : 'active',
   };
 }
@@ -75,7 +76,7 @@ router.get('/', async (req, res, next) => {
     if (!(req.user && req.user.role === 'admin')) return res.status(403).json({ error: 'Admin access required' });
     const { rows } = await pool.query(
       `SELECT id, name, sku, brand, category, left(description, 300) AS description, short_description, price, original_price, images, videos, stock, stock_qty,
-              lead_time, lead_min_days, lead_max_days, rating, review_count, badges, features, featured, status, date_added, date_updated, legacy_sku
+              lead_time, lead_min_days, lead_max_days, rating, review_count, badges, features, featured, status, date_added, date_updated, legacy_sku, payment_rule
          FROM products ORDER BY date_added DESC, id DESC LIMIT 1000`);
     res.set('Cache-Control', 'no-store');
     res.json({ products: rows.map((r) => toClientProduct(r, true)), truncated: rows.length >= 1000 });
@@ -128,7 +129,7 @@ router.get('/admin/list', requireAdmin, async (req, res) => {
     const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const [list, count, totals, cats] = await Promise.all([
       pool.query(
-        `SELECT id, name, sku, brand, category, price, original_price, images->0 AS cover, stock, stock_qty, status, featured, rating, review_count, date_updated
+        `SELECT id, name, sku, brand, category, price, original_price, images->0 AS cover, stock, stock_qty, status, featured, rating, review_count, date_updated, payment_rule
            FROM products ${w} ORDER BY date_added DESC, id DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params),
       pool.query(`SELECT count(*)::int AS n FROM products ${w}`, params),
       pool.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE status <> 'active')::int AS hidden, count(*) FILTER (WHERE stock IN ('limited','out-of-stock'))::int AS low FROM products`),
@@ -139,7 +140,7 @@ router.get('/admin/list', requireAdmin, async (req, res) => {
       products: list.rows.map((r) => ({
         id: Number(r.id), name: r.name, sku: r.sku, brand: r.brand || '', category: r.category, price: Number(r.price),
         originalPrice: r.original_price !== null ? Number(r.original_price) : null, images: r.cover ? [r.cover] : [], stock: r.stock,
-        stockQty: r.stock_qty === null ? null : Number(r.stock_qty), status: r.status, featured: r.featured,
+        stockQty: r.stock_qty === null ? null : Number(r.stock_qty), status: r.status, featured: r.featured, paymentRule: r.payment_rule,
       })),
       total: count.rows[0].n, page, pages: Math.max(1, Math.ceil(count.rows[0].n / limit)), limit,
       counts: totals.rows[0], categories: cats.rows.map((r) => r.category),
@@ -188,16 +189,16 @@ async function skuTaken(sku, exceptId) {
 }
 
 const COLS = `name, sku, brand, category, description, short_description, price, original_price, images, videos,
-  stock, stock_qty, lead_time, badges, features, specifications, featured, status, lead_min_days, lead_max_days`;
+  stock, stock_qty, lead_time, badges, features, specifications, featured, status, lead_min_days, lead_max_days, payment_rule`;
 const vals = (p, sku) => [p.name, sku, p.brand, p.category, p.description, p.shortDescription, p.price, p.originalPrice, JSON.stringify(p.images), JSON.stringify(p.videos),
-  p.stock, p.stockQty, p.leadTime, JSON.stringify(p.badges), JSON.stringify(p.features), JSON.stringify(p.specifications), p.featured, p.status, p.leadMinDays, p.leadMaxDays];
+  p.stock, p.stockQty, p.leadTime, JSON.stringify(p.badges), JSON.stringify(p.features), JSON.stringify(p.specifications), p.featured, p.status, p.leadMinDays, p.leadMaxDays, p.paymentRule];
 
 router.post('/', requireAdmin, async (req, res) => {
   try {
     const p = clean(req.body);
     if (p.sku && await skuTaken(p.sku)) return res.status(409).json({ error: `The SKU ${p.sku} is already used by another product. Leave it blank to generate one.` });
     const sku = p.sku || await nextSku(pool, p.category);
-    const { rows } = await pool.query(`INSERT INTO products (id, ${COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
+    const { rows } = await pool.query(`INSERT INTO products (id, ${COLS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
       [Number(req.body.id) || Date.now(), ...vals(p, sku)]);
     catalog.invalidate();
     seo.notifyProduct(rows[0]);   // tell Bing/IndexNow about the new page
@@ -220,7 +221,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
     const { rows } = await pool.query(
       `UPDATE products SET name=$1, sku=$2, brand=$3, category=$4, description=$5, short_description=$6, price=$7, original_price=$8,
          images=$9, videos=$10, stock=$11, stock_qty=$12, lead_time=$13, badges=$14, features=$15, specifications=$16,
-         featured=$17, status=$18, lead_min_days=$19, lead_max_days=$20, date_updated=now()${p.restartNew ? ', date_added=now()' : ''} WHERE id = $21::bigint RETURNING *`, [...vals(p, sku), req.params.id]);
+         featured=$17, status=$18, lead_min_days=$19, lead_max_days=$20, payment_rule=$21, date_updated=now()${p.restartNew ? ', date_added=now()' : ''} WHERE id = $22::bigint RETURNING *`, [...vals(p, sku), req.params.id]);
     catalog.invalidate();
     seo.notifyProduct(rows[0]);
     res.json({ product: toClientProduct(rows[0], true) });
@@ -238,10 +239,10 @@ router.post('/:id/duplicate', requireAdmin, async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: 'Product not found' });
     const o = rows[0]; const sku = await nextSku(pool, o.category);
     const ins = await pool.query(
-      `INSERT INTO products (id, name, sku, brand, category, description, short_description, price, original_price, images, videos, stock, stock_qty, lead_time, badges, features, specifications, featured, status, lead_min_days, lead_max_days)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'inactive',$18,$19) RETURNING *`,
+      `INSERT INTO products (id, name, sku, brand, category, description, short_description, price, original_price, images, videos, stock, stock_qty, lead_time, badges, features, specifications, featured, status, lead_min_days, lead_max_days, payment_rule)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'inactive',$18,$19,$20) RETURNING *`,
       [Date.now(), `${o.name} (copy)`.slice(0, 200), sku, o.brand, o.category, o.description, o.short_description, o.price, o.original_price,
-        JSON.stringify(o.images || []), JSON.stringify(o.videos || []), o.stock, o.stock_qty, o.lead_time, JSON.stringify(o.badges || []), JSON.stringify(o.features || []), JSON.stringify(o.specifications || {}), o.lead_min_days, o.lead_max_days]);
+        JSON.stringify(o.images || []), JSON.stringify(o.videos || []), o.stock, o.stock_qty, o.lead_time, JSON.stringify(o.badges || []), JSON.stringify(o.features || []), JSON.stringify(o.specifications || {}), o.lead_min_days, o.lead_max_days, o.payment_rule]);
     catalog.invalidate();
     res.status(201).json({ product: toClientProduct(ins.rows[0], true) });
   } catch (err) { console.error('[products] duplicate error:', err.message); res.status(500).json({ error: 'Could not duplicate product' }); }

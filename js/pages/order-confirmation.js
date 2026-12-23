@@ -15,6 +15,7 @@
     cod: ['fa-money-bill-wave', 'Pay the rider', 'Have cash ready when your order arrives.'],
     bank: ['fa-building-columns', 'Bank transfer', 'We will show the account details on your tracking page.'],
   }[o.paymentMethod] || [];
+  if (o.payTiming === 'instant' && pay.length) pay[2] = 'Pay using the merchant code on this page. We confirm your order once the payment is checked.';
   const ic = (c) => (c.startsWith('fa-brands') ? c : 'fa-solid ' + c);
 
   root.innerHTML = `
@@ -26,6 +27,7 @@
     </div>
     ${data.quote ? '<div class="callout"><i class="fa-solid fa-truck"></i><span>We will confirm your delivery fee and show it on your tracking page before anything is paid.</span></div>' : ''}
     ${o.estArrival ? `<div class="callout"><i class="fa-solid fa-calendar-check"></i><span><b>${escapeHTML(WT.arrivalSentence(o.estArrival))}.</b> This is the window we promised when you ordered. We will confirm the exact day on your tracking page.</span></div>` : ''}
+    <div id="pay-panel"></div>
     <div class="panel"><h2>What happens next</h2><ul class="next-steps">
       <li><i class="fa-solid fa-circle-check"></i><div><b>We confirm your order</b><br><span class="text-muted">We check stock and set your delivery date. You will see every update on your tracking page.</span></div></li>
       ${pay.length ? `<li><i class="${ic(pay[0])}"></i><div><b>${pay[1]}</b><br><span class="text-muted">${pay[2]}</span></div></li>` : ''}
@@ -36,5 +38,6 @@
         <div>${escapeHTML(o.deliveryZone || '')}${addr.street ? ', ' + escapeHTML(addr.street) : ''}</div>
         <div><b style="color:var(--text-primary)">Payment:</b> ${escapeHTML(WT.payLabel(o.paymentMethod))}</div></div></div>
     <div class="form-actions" style="justify-content:center"><a class="btn btn-dark btn-lg" href="/track-order?number=${encodeURIComponent(o.orderNumber)}&contact=${encodeURIComponent(o.customerPhone)}"><i class="fa-solid fa-truck-fast"></i> Track this order</a><a class="btn btn-secondary btn-lg" href="/shop">Keep shopping</a></div>`;
+  WT.payPanel(document.getElementById('pay-panel'), o, o.customerPhone);
   document.getElementById('copy-ono').addEventListener('click', async () => { try { await navigator.clipboard.writeText(o.orderNumber); showNotification('Order number copied', 'success'); } catch (e) { showNotification(o.orderNumber, 'info'); } });
 })();

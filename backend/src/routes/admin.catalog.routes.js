@@ -138,7 +138,12 @@ function cleanSettings(s, v) {
     if (!zones.length) bad('Keep at least one delivery zone');
     const pays = (Array.isArray(v.paymentMethods) ? v.paymentMethods : []).filter((m) => m && ['momo', 'airtel', 'cod', 'bank'].includes(m.id)).map((m) => ({ id: m.id, name: String(m.name || m.id).slice(0, 60), hint: String(m.hint || '').slice(0, 120) }));
     if (!pays.length) bad('Keep at least one payment method on');
-    return { freeDeliveryThreshold: Math.max(0, Number(v.freeDeliveryThreshold) || 0), zones, paymentMethods: pays };
+    const merchant = {};
+    ['momo', 'airtel'].forEach((k) => {
+      const m = (v.merchant && v.merchant[k]) || {};
+      merchant[k] = { code: String(m.code || '').replace(/[^0-9]/g, '').slice(0, 15), name: String(m.name || '').trim().slice(0, 60) };
+    });
+    return { freeDeliveryThreshold: Math.max(0, Number(v.freeDeliveryThreshold) || 0), zones, paymentMethods: pays, merchant };
   }
   const out = {};
   ['name', 'tagline', 'phone', 'email', 'whatsapp', 'location'].forEach((k) => { if (typeof v[k] === 'string') out[k] = v[k].trim().slice(0, 200); });

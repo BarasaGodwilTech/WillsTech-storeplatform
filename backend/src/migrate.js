@@ -215,6 +215,10 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_ref      TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at          TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS internal_note    TEXT;       -- staff only
 ALTER TABLE orders ALTER COLUMN payment_method SET DEFAULT 'cod';
+-- Merchant payments: which products must be paid up front, and what the customer sent us to check.
+ALTER TABLE products ADD COLUMN IF NOT EXISTS payment_rule TEXT NOT NULL DEFAULT 'delivery';   -- 'delivery' | 'instant'
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pay_timing       TEXT NOT NULL DEFAULT 'delivery';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_txn_id  TEXT;
 
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;

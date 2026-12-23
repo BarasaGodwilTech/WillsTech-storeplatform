@@ -100,6 +100,7 @@
         <div class="pdp-price"><strong>${formatPrice(p.price)}</strong>${pct > 0 ? `<s>${formatPrice(p.originalPrice)}</s><span class="badge badge-flame">Save ${formatPrice(p.originalPrice - p.price)}</span>` : ''}</div>
         ${stockHTML()}
         ${arrivalHTML()}
+        ${out ? '' : `<p class="ask-line"><i class="fa-solid ${p.paymentRule === 'instant' ? 'fa-bolt' : 'fa-money-bill-wave'}"></i> ${p.paymentRule === 'instant' ? 'Paid up front with MTN MoMo or Airtel Money' : 'Pay on delivery available'}</p>`}
         ${lead ? `<p class="pdp-lead">${escapeHTML(lead)}</p>` : ''}
         ${features.length ? `<ul class="why">${features.slice(0, 3).map((f) => `<li><i class="fa-solid fa-circle-check"></i><span>${escapeHTML(f)}</span></li>`).join('')}</ul>` : ''}
         ${specs.length ? `<div class="keyspecs">${specs.slice(0, 4).map(([k, v]) => `<div class="keyspec"><small>${escapeHTML(humanize(k))}</small><b>${escapeHTML(typeof v === 'object' ? '' : String(v).slice(0, 38))}</b></div>`).join('')}</div>` : ''}

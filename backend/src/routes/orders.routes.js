@@ -37,6 +37,8 @@ function toClientOrder(row, admin) {
     deliveryZone: row.delivery_zone,
     shippingAddress: row.shipping_address || {},
     paymentMethod: row.payment_method,
+    payTiming: row.pay_timing || 'delivery',
+    customerTxnId: row.customer_txn_id || null,
     notes: row.notes,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -69,6 +71,8 @@ function toPublicOrder(row) {
     deliveryZone: row.delivery_zone,
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status || 'unpaid',
+    payTiming: row.pay_timing || 'delivery',
+    customerTxnId: row.customer_txn_id || null,
     createdAt: row.created_at,
     deliveryDate: dateOnly(row.delivery_date),
     deliveryWindow: row.delivery_window,
@@ -123,7 +127,7 @@ router.post('/', requireAuth, async (req, res) => {
     await client.query('BEGIN'); began = true;
     // Lock the products while stock is checked and reduced, so two people cannot buy the last unit at once.
     const { rows: prodRows } = await client.query(
-      `SELECT id, name, sku, price, images, stock, stock_qty, lead_min_days, lead_max_days FROM products WHERE id = ANY($1::bigint[]) AND status = 'active' FOR UPDATE`, [ids]);
+      `SELECT id, name, sku, price, images, stock, stock_qty, lead_min_days, lead_max_days, payment_rule FROM products WHERE id = ANY($1::bigint[]) AND status = 'active' FOR UPDATE`, [ids]);
     const byId = new Map(prodRows.map((p) => [Number(p.id), p]));
 
     const wanted = new Map();   // merge duplicate lines
@@ -140,6 +144,14 @@ router.post('/', requireAuth, async (req, res) => {
       if (p.stock_qty !== null && p.stock !== 'pre-order' && qty > p.stock_qty) return fail(400, p.stock_qty > 0 ? `Only ${p.stock_qty} of ${p.name} left. Please lower the quantity.` : `${p.name} is out of stock`);
       verifiedItems.push({ productId: Number(p.id), name: p.name, sku: p.sku || null, price: Number(p.price), quantity: qty, image: (p.images && p.images[0]) || null,
         ...(p.lead_min_days !== null || p.lead_max_days !== null ? { leadMinDays: p.lead_min_days, leadMaxDays: p.lead_max_days } : {}) });
+    }
+    // One "instant" item means the whole order is paid before we confirm it.
+    const payTiming = [...wanted.keys()].some((id) => byId.get(id).payment_rule === 'instant') ? 'instant' : 'delivery';
+    if (payTiming === 'instant') {
+      const usable = (m) => (m === 'momo' || m === 'airtel') && cfg.paymentMethods.some((x) => x.id === m) && !!(cfg.merchant && cfg.merchant[m] && cfg.merchant[m].code);
+      if (!usable(paymentMethod)) return fail(400, ['momo', 'airtel'].some(usable)
+        ? 'This order needs payment now. Please choose Mobile Money.'
+        : 'This order needs payment now, but Mobile Money is not set up yet. Please contact us.');
     }
     const subtotal = verifiedItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
@@ -167,11 +179,11 @@ router.post('/', requireAuth, async (req, res) => {
     const { rows } = await client.query(
       `INSERT INTO orders
         (user_id, customer_name, customer_email, customer_phone, items, subtotal, total,
-         shipping_address, payment_method, notes, order_number, delivery_zone, delivery_fee, discount, coupon_code, delivery_fee_pending, est_arrival_from, est_arrival_to)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+         shipping_address, payment_method, notes, order_number, delivery_zone, delivery_fee, discount, coupon_code, delivery_fee_pending, est_arrival_from, est_arrival_to, pay_timing)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
       [req.user && req.user.role !== 'admin' ? req.user.id : null, customerName, customerEmail, customerPhone,
         JSON.stringify(verifiedItems), subtotal, total, JSON.stringify(safeAddress), paymentMethod,
-        clean(notes, 1000), orderNumber, delivery.zone.name, delivery.fee, discount, appliedCode, delivery.quote, promised ? promised.from : null, promised ? promised.to : null]);
+        clean(notes, 1000), orderNumber, delivery.zone.name, delivery.fee, discount, appliedCode, delivery.quote, promised ? promised.from : null, promised ? promised.to : null, payTiming]);
     await addEvent(client, rows[0].id, 'pending', 'Order placed');
     await client.query('COMMIT'); began = false;
     catalog.invalidate(); countsCache.clear();   // stock changed
@@ -205,6 +217,30 @@ router.get('/track', rateLimit({ windowMs: 10 * 60 * 1000, max: 30, message: 'To
   }
 });
 
+// POST /api/orders/payment-proof { number, contact, txnId } — the customer tells us the Mobile Money transaction ID.
+// This never marks an order paid: staff check the merchant statement and do that.
+router.post('/payment-proof', rateLimit({ windowMs: 10 * 60 * 1000, max: 10, message: 'Too many attempts. Please wait a few minutes.' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const number = String(b.number || '').trim().toUpperCase();
+    const contact = String(b.contact || '').trim().toLowerCase();
+    const txn = String(b.txnId || '').toUpperCase().replace(/[^A-Z0-9.-]/g, '').slice(0, 40);
+    if (txn.replace(/\D/g, '').length < 6) return res.status(400).json({ error: 'Enter the transaction ID from your payment SMS' });
+    const { rows } = await pool.query('SELECT * FROM orders WHERE order_number = $1', [number]);
+    const o = rows[0];
+    const cd = digits(contact);
+    const ok = o && ((cd.length >= 9 && digits(o.customer_phone).endsWith(cd.slice(-9))) || (contact.includes('@') && String(o.customer_email || '').toLowerCase() === contact));
+    if (!ok) return res.status(404).json({ error: 'We could not find that order' });
+    if (o.status === 'cancelled' || o.payment_status !== 'unpaid') return res.status(400).json({ error: 'This order is not waiting for a payment' });
+    const { rows: used } = await pool.query('SELECT 1 FROM orders WHERE id <> $1 AND (upper(customer_txn_id) = $2 OR upper(payment_ref) = $2) LIMIT 1', [o.id, txn]);
+    if (used.length) return res.status(409).json({ error: 'That transaction ID is already on another order. Please check it.' });
+    await pool.query('UPDATE orders SET customer_txn_id = $1, updated_at = now() WHERE id = $2', [txn, o.id]);
+    await addEvent(pool, o.id, 'update', 'Payment details received. We are checking them.');
+    countsCache.clear();
+    res.json({ ok: true, customerTxnId: txn });
+  } catch (err) { console.error('[orders] payment proof error:', err.message); res.status(500).json({ error: 'Could not save that. Please try again.' }); }
+});
+
 // GET /api/orders/mine — the signed-in customer's order history.
 router.get('/mine', requireAuth, async (req, res) => {
   try {
@@ -231,6 +267,7 @@ const FILTER_SQL = {
   today: `status IN ('confirmed','shipped') AND delivery_date = CURRENT_DATE`,
   overdue: `status IN ('confirmed','shipped') AND delivery_date < CURRENT_DATE`,
   unpaid: `status = 'completed' AND payment_status = 'unpaid'`,
+  verify: `status <> 'cancelled' AND payment_status = 'unpaid' AND customer_txn_id IS NOT NULL`,
 };
 function orderWhere(query) {
   const where = []; const params = [];
@@ -259,7 +296,7 @@ router.get('/', requireAdmin, async (req, res) => {
                 count(*) FILTER (WHERE status = 'shipped')::int AS shipped, count(*) FILTER (WHERE status = 'completed')::int AS completed,
                 count(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
                 count(*) FILTER (WHERE ${FILTER_SQL.unscheduled})::int AS unscheduled, count(*) FILTER (WHERE ${FILTER_SQL.today})::int AS today,
-                count(*) FILTER (WHERE ${FILTER_SQL.overdue})::int AS overdue, count(*) FILTER (WHERE ${FILTER_SQL.unpaid})::int AS unpaid
+                count(*) FILTER (WHERE ${FILTER_SQL.overdue})::int AS overdue, count(*) FILTER (WHERE ${FILTER_SQL.verify})::int AS verify, count(*) FILTER (WHERE ${FILTER_SQL.unpaid})::int AS unpaid
            FROM orders`)).rows[0]),
     ]);
     res.set('Cache-Control', 'no-store');
@@ -307,6 +344,10 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     const { rows: cur } = await client.query('SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE', [req.params.id]);
     if (!cur.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
     const before = cur[0];
+    if (before.pay_timing === 'instant' && before.payment_status !== 'paid' && ['confirmed', 'shipped', 'completed'].includes(status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This order needs payment first. Check the transaction, mark it Paid, then confirm.' });
+    }
     // Cancelling puts the stock back; reopening a cancelled order takes it out again.
     if (status === 'cancelled' && before.status !== 'cancelled') await adjustStock(client, before.items, +1);
     if (before.status === 'cancelled' && status !== 'cancelled') await adjustStock(client, before.items, -1);
@@ -375,6 +416,8 @@ router.patch('/:id/payment', requireAdmin, async (req, res) => {
       `UPDATE orders SET payment_status = $1, payment_ref = $2, paid_at = CASE WHEN $1 = 'paid' THEN COALESCE(paid_at, now()) ELSE NULL END, updated_at = now()
         WHERE id = $3::uuid RETURNING *`, [b.status, clean(b.ref, 80), req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Order not found' });
+    if (b.status === 'paid') await addEvent(pool, rows[0].id, 'update', 'Payment received. Thank you!');
+    countsCache.clear();
     res.json({ order: toClientOrder(rows[0], true) });
   } catch (err) { res.status(500).json({ error: 'Could not update payment' }); }
 });
@@ -397,6 +440,7 @@ router.patch('/:id/cancel', requireAuth, async (req, res) => {
     const { rows } = await client.query('SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE', [req.params.id]);   // lock: a double click must not restock twice
     if (!rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
     if (rows[0].user_id !== req.user.id) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'This is not your order' }); }
+    if (rows[0].payment_status === 'paid' || rows[0].customer_txn_id) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'You have sent a payment for this order. Please contact us to cancel it.' }); }
     if (rows[0].status !== 'pending') { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Only orders we have not confirmed yet can be cancelled here. Please contact us for help with this one.' }); }
     await adjustStock(client, rows[0].items, +1);
     const { rows: updated } = await client.query("UPDATE orders SET status = 'cancelled', updated_at = now() WHERE id = $1 RETURNING *", [rows[0].id]);

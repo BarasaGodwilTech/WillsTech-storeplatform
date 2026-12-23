@@ -42,7 +42,7 @@ function toClient(row, opts = {}) {
     leadMaxDays: row.lead_max_days === null || row.lead_max_days === undefined ? null : Number(row.lead_max_days),
     rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : 0, reviewCount: row.review_count || 0,
     badges: row.badges || [], features: slim ? (row.features || []).slice(0, 6) : (row.features || []),
-    featured: row.featured, status: row.status, dateAdded: row.date_added, dateUpdated: row.date_updated,
+    featured: row.featured, status: row.status, paymentRule: row.payment_rule === 'instant' ? 'instant' : 'delivery', dateAdded: row.date_added, dateUpdated: row.date_updated,
   };
   if (!slim) p.specifications = row.specifications || {};
   if (admin) { p.stockQty = row.stock_qty === null || row.stock_qty === undefined ? null : Number(row.stock_qty); p.legacySku = row.legacy_sku || ''; }
@@ -60,7 +60,7 @@ const discountPct = (p) => (p.originalPrice && Number(p.originalPrice) > Number(
 
 // ── Building the bundle ─────────────────────────────────────────────────────
 const ROW_SQL = `SELECT id, name, sku, brand, category, left(description, 600) AS description, short_description, price, original_price,
-                        images, videos, stock, lead_time, lead_min_days, lead_max_days, rating, review_count, badges, features, featured, status, date_added, date_updated
+                        images, videos, stock, lead_time, lead_min_days, lead_max_days, rating, review_count, badges, features, featured, status, payment_rule, date_added, date_updated
                    FROM products WHERE status = 'active' ORDER BY date_added DESC, id DESC`;
 const STAMP_SQL = `SELECT count(*)::int AS n, coalesce(max(date_updated), 'epoch'::timestamptz) AS u,
                           coalesce(sum(review_count), 0)::bigint AS r, coalesce(sum((rating * 100)::int), 0)::bigint AS s

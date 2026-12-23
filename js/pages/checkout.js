@@ -10,6 +10,22 @@
   };
   const PAY_ICON = { momo: ['mtn', 'fa-mobile-screen-button'], airtel: ['airtel', 'fa-mobile-screen-button'], cod: ['cod', 'fa-money-bill-wave'], bank: ['', 'fa-building-columns'] };
   let cfg = FALLBACK_CFG, coupon = null, busy = false;
+  const merchant = (id) => (cfg.merchant && cfg.merchant[id] && cfg.merchant[id].code ? cfg.merchant[id] : null);
+  const instantItems = () => Cart.getAvailableItems().filter((i) => (Products.getProductById(i.productId) || {}).paymentRule === 'instant');
+  const methods = () => (instantItems().length ? cfg.paymentMethods.filter((m) => merchant(m.id)) : cfg.paymentMethods);
+
+  function payOptions() {
+    const box = document.getElementById('pay-box'); if (!box) return;
+    const now = instantItems(), list = methods();
+    if (!list.find((m) => m.id === f.pay)) f.pay = list[0] ? list[0].id : '';
+    box.innerHTML = `${now.length ? `<div class="callout"><i class="fa-solid fa-bolt"></i><span><b>This order is paid now.</b> ${escapeHTML(now.map((i) => i.name).join(', '))} ${now.length > 1 ? 'need' : 'needs'} payment before we confirm.</span></div>` : ''}
+      <div class="opts" role="radiogroup" aria-label="Payment method">${list.map((m) => { const ic = PAY_ICON[m.id] || ['', 'fa-wallet']; return `
+        <label class="opt"><input type="radio" name="pay" value="${m.id}" ${f.pay === m.id ? 'checked' : ''}><span class="opt-box"><b><span class="pay-ic ${ic[0]}"><i class="fa-solid ${ic[1]}"></i></span>${escapeHTML(m.name)}${now.length ? ' Pay' : ''}</b><span>${escapeHTML(now.length ? 'Merchant payment. Code shown after you place the order.' : m.hint || '')}</span></span></label>`; }).join('')}</div>
+      ${list.length ? '' : '<div class="err-box"><i class="fa-solid fa-circle-exclamation"></i><span>Mobile Money is not available just now. Please <a href="/contact" style="text-decoration:underline">contact us</a> to order these items.</span></div>'}
+      <p class="form-hint"><i class="fa-solid fa-lock"></i> ${now.length ? 'Place the order, pay the merchant code from your phone, then send us the transaction ID.' : "You won't pay on this page. We confirm your order, set your delivery date, and you pay when it arrives."}</p>`;
+    const btn = document.getElementById('place-btn'); if (btn && !busy) btn.disabled = !list.length || !!document.querySelector('.co-form > .err-box:not(#co-error)');
+    box.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', () => { f.pay = r.value; saveDraft(); }));
+  }
   const f = {};   // form state
 
   const toLogin = () => location.replace('/login?redirect=' + encodeURIComponent('/checkout'));
@@ -25,7 +41,7 @@
     if (!cfg.zones.find((z) => z.id === f.zone)) f.zone = cfg.zones[0].id;
     if (!cfg.paymentMethods.find((p) => p.id === f.pay)) f.pay = cfg.paymentMethods[0].id;
     draw(r);
-    document.addEventListener('cart-updated', () => { if (!Cart.getItems().length && !busy) empty(); else totals(); items(); });
+    document.addEventListener('cart-updated', () => { if (!Cart.getItems().length && !busy) empty(); else { totals(); payOptions(); } items(); });
     if (window.AuthService) AuthService.onAuthStateChanged(prefillFromAccount);
   });
 
@@ -68,9 +84,7 @@
           <div class="form-group"><label class="form-label" for="f-notes">Notes for the rider <span class="optional">(optional)</span></label><input class="form-input" id="f-notes" maxlength="300" value="${escapeHTML(f.notes)}"></div>
         </section>
         <section class="co-card"><h2><span class="n">3</span> Payment</h2>
-          <div class="opts" role="radiogroup" aria-label="Payment method">${cfg.paymentMethods.map((m) => { const ic = PAY_ICON[m.id] || ['', 'fa-wallet']; const brand = ic[1].startsWith('fa-brands'); return `
-            <label class="opt"><input type="radio" name="pay" value="${m.id}" ${f.pay === m.id ? 'checked' : ''}><span class="opt-box"><b><span class="pay-ic ${ic[0]}"><i class="${brand ? ic[1] : 'fa-solid ' + ic[1]}"></i></span>${escapeHTML(m.name)}</b><span>${escapeHTML(m.hint || '')}</span></span></label>`; }).join('')}</div>
-          <p class="form-hint"><i class="fa-solid fa-lock"></i> You won't pay on this page. We confirm your order, set your delivery date, and you pay when it arrives. Every step shows on your tracking page.</p>
+          <div id="pay-box"></div>
         </section>
         <div class="err-box" id="co-error" hidden></div>
         <button class="btn btn-primary btn-lg btn-block" type="submit" id="place-btn" ${gone ? 'disabled' : ''}><i class="fa-solid fa-lock"></i> Place order · <span id="btn-total"></span></button>
@@ -85,7 +99,7 @@
         <div id="co-totals"></div>
       </div></aside>
     </div>`;
-    items(); totals(); bind();
+    items(); totals(); bind(); payOptions();
     const user = window.AuthService && AuthService.getCurrentUser && AuthService.getCurrentUser();
     document.getElementById('signin-nudge').hidden = user !== null && user !== undefined ? !!user : true;
     if (user) prefillFromAccount(user);
@@ -122,7 +136,6 @@
     const map = { 'f-name': 'name', 'f-phone': 'phone', 'f-email': 'email', 'f-street': 'street', 'f-notes': 'notes' };
     Object.entries(map).forEach(([id, key]) => document.getElementById(id).addEventListener('input', (e) => { f[key] = e.target.value; e.target.classList.remove('invalid'); const er = document.getElementById('e-' + key); if (er) er.textContent = ''; saveDraft(); }));
     document.querySelectorAll('input[name=zone]').forEach((r) => r.addEventListener('change', () => { f.zone = r.value; saveDraft(); totals(); }));
-    document.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', () => { f.pay = r.value; saveDraft(); }));
     document.getElementById('pin-btn').addEventListener('click', async () => {
       const pick = await WT.pickLocation({ lat: f.lat, lng: f.lng, zones: cfg.zones }); if (!pick) return;
       f.lat = pick.lat; f.lng = pick.lng;
@@ -161,7 +174,7 @@
   }
 
   async function submit(e) {
-    e.preventDefault(); if (busy || !validate()) return;
+    e.preventDefault(); if (busy || !validate() || !methods().length) return;
     const btn = document.getElementById('place-btn'), err = document.getElementById('co-error'); err.hidden = true;
     busy = true; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Placing your order…';
     try {
